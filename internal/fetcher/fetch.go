@@ -127,8 +127,9 @@ func fetchRetryDelay(settings fetchRetrySettings, failedAttempt int) time.Durati
 }
 
 type fetchedCandidate struct {
-	Article         model.Article
-	MatchedKeywords []string
+	RemovedByArchive bool
+	Article          model.Article
+	MatchedKeywords  []string
 }
 
 type sourceFetchResult struct {
@@ -143,14 +144,15 @@ type sourceFetchResult struct {
 }
 
 type sourceFetchFunc func(context.Context, config.Source, []string, time.Time) (sourceFetchResult, error)
-type fetchAllSourcesDetailedFunc func(context.Context, *config.Config, time.Time) ([]sourceFetchResult, []FailedSource, error)
+type fetchAllSourcesDetailedFunc func(context.Context, *config.Config, time.Time, time.Time) ([]sourceFetchResult, []FailedSource, error)
 
 type sourceFetchers struct {
-	rss        sourceFetchFunc
-	hackernews sourceFetchFunc
-	reddit     sourceFetchFunc
-	docsPage   sourceFetchFunc
-	repoPage   sourceFetchFunc
+	arcticShift func(context.Context, config.Source, []string, time.Time, time.Time) (sourceFetchResult, error)
+	rss         sourceFetchFunc
+	hackernews  sourceFetchFunc
+	reddit      sourceFetchFunc
+	docsPage    sourceFetchFunc
+	repoPage    sourceFetchFunc
 }
 
 type curlFetchFunc func(context.Context, string) ([]byte, error)
@@ -201,6 +203,9 @@ func fetchRepoPageSource(ctx context.Context, src config.Source, keywords []stri
 
 func defaultSourceFetchers() sourceFetchers {
 	return sourceFetchers{
+		arcticShift: func(ctx context.Context, src config.Source, keywords []string, from, to time.Time) (sourceFetchResult, error) {
+			return NewClient(HTTPClient()).fetchArcticShift(ctx, src, keywords, from, to)
+		},
 		rss:        fetchRSSSource,
 		hackernews: fetchHackerNewsSource,
 		reddit:     fetchRedditDirect,
@@ -216,7 +221,7 @@ func serialSourceFetchers() sourceFetchers {
 }
 
 func shouldRateLimitAsReddit(src config.Source) bool {
-	return src.Type == config.SourceTypeReddit || isRedditURL(src.URL)
+	return src.Type == config.SourceTypeReddit || src.Type == config.SourceTypeArcticShift || isRedditURL(src.URL)
 }
 
 // isRateLimited 检测是否为 429 限流响应
@@ -287,8 +292,8 @@ func newSourceStatsAccumulator(cfg *config.Config, from, to time.Time) *sourceSt
 	return acc
 }
 
-func fetchAllSourcesDetailed(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
-	return fetchAllSourcesDetailedWith(ctx, cfg, since, serialSourceFetchers(), sleepContext)
+func fetchAllSourcesDetailed(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	return fetchAllSourcesDetailedWith(ctx, cfg, since, until, serialSourceFetchers(), sleepContext)
 }
 
 // FetchAll 并发抓取所有新闻源，支持重试。
@@ -453,7 +458,7 @@ func (acc *sourceStatsAccumulator) sourceKind(sourceName string, fallback config
 	if sourceURL == "" {
 		sourceURL = acc.sourceURLs[sourceName]
 	}
-	if sourceType == config.SourceTypeRSS && isRedditURL(sourceURL) {
+	if sourceType == config.SourceTypeArcticShift || (sourceType == config.SourceTypeRSS && isRedditURL(sourceURL)) {
 		return "reddit"
 	}
 	if sourceType != "" {
@@ -656,7 +661,7 @@ func fetchWindowDetailedContextWithOptions(ctx context.Context, cfg *config.Conf
 	if err := ctx.Err(); err != nil {
 		return FetchResult{}, err
 	}
-	results, failed, err := fetchAll(ctx, cfg, from)
+	results, failed, err := fetchAll(ctx, cfg, from, to)
 	if err != nil {
 		return FetchResult{}, err
 	}
@@ -685,7 +690,7 @@ func fetchWindowOrdinaryDetailedContext(ctx context.Context, cfg *config.Config,
 	if err := ctx.Err(); err != nil {
 		return FetchResult{}, err
 	}
-	results, failed, err := fetchAll(ctx, cfg, from)
+	results, failed, err := fetchAll(ctx, cfg, from, to)
 	if err != nil {
 		return FetchResult{}, err
 	}
@@ -737,6 +742,11 @@ func filterWindowFetchResults(ctx context.Context, cfg *config.Config, from, to,
 			}
 			stat := stats.statForArticle(candidate.Article, result.Source)
 			stat.InWindow++
+			if candidate.RemovedByArchive {
+				stat.Filtered++
+				stat.FilteredArchiveRemoved++
+				continue
+			}
 			matched, excluded := filterCandidate(candidate.Article, result.Source, filters)
 			if len(matched) == 0 && len(candidate.MatchedKeywords) > 0 && len(filters.includeKeywords(candidate.Article, result.Source)) == 0 {
 				matched = candidate.MatchedKeywords
@@ -817,8 +827,8 @@ func applyDedupContext(ctx context.Context, articles []model.Article, markSeen b
 	return DedupContext(ctx, articles, markSeen, store)
 }
 
-func (c *Client) fetchAllSourcesDetailed(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
-	return fetchAllSourcesDetailedWith(ctx, cfg, since, c.serialSourceFetchers(sleepContext), sleepContext)
+func (c *Client) fetchAllSourcesDetailed(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	return fetchAllSourcesDetailedWith(ctx, cfg, since, until, c.serialSourceFetchers(sleepContext), sleepContext)
 }
 
 func (c *Client) serialSourceFetchers(sleep sleepFunc) sourceFetchers {
@@ -831,15 +841,16 @@ func (c *Client) serialSourceFetchers(sleep sleepFunc) sourceFetchers {
 
 func (c *Client) sourceFetchers() sourceFetchers {
 	return sourceFetchers{
-		rss:        c.FetchRSSContext,
-		hackernews: c.FetchHackerNewsContext,
-		reddit:     c.FetchRedditContext,
-		docsPage:   c.FetchDocsPageContext,
-		repoPage:   c.FetchRepoPageContext,
+		arcticShift: c.fetchArcticShift,
+		rss:         c.FetchRSSContext,
+		hackernews:  c.FetchHackerNewsContext,
+		reddit:      c.FetchRedditContext,
+		docsPage:    c.FetchDocsPageContext,
+		repoPage:    c.FetchRepoPageContext,
 	}
 }
 
-func fetchAllSourcesDetailedWith(ctx context.Context, cfg *config.Config, since time.Time, fetchers sourceFetchers, sleep sleepFunc) ([]sourceFetchResult, []FailedSource, error) {
+func fetchAllSourcesDetailedWith(ctx context.Context, cfg *config.Config, since, until time.Time, fetchers sourceFetchers, sleep sleepFunc) ([]sourceFetchResult, []FailedSource, error) {
 	var (
 		mu     sync.Mutex
 		all    []sourceFetchResult
@@ -881,7 +892,10 @@ func fetchAllSourcesDetailedWith(ctx context.Context, cfg *config.Config, since 
 	if len(redditSources) > 0 {
 		wg.Go(func() {
 			fetchRedditSource := func(ctx context.Context, src config.Source, keywords []string, since time.Time) (sourceFetchResult, error) {
-				if src.Type == config.SourceTypeReddit {
+				switch src.Type {
+				case config.SourceTypeArcticShift:
+					return fetchers.arcticShift(ctx, src, keywords, since, until)
+				case config.SourceTypeReddit:
 					return fetchers.reddit(ctx, src, keywords, since)
 				}
 				return fetchWithRetryUsing(ctx, src, keywords, since, fetchers, sleep, retrySettings)

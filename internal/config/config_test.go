@@ -215,6 +215,10 @@ func TestLoadAppliesSourceRolesAndShadowConfig(t *testing.T) {
     url: https://example.com/community
     type: reddit
     category: AI/科技
+  - name: Archive Community
+    url: http://example.com/api/posts/search?subreddit=singularity
+    type: arctic_shift
+    category: AI/科技
 source_shadow:
   enabled: true
   retention: 48h
@@ -244,6 +248,9 @@ proxy: {}
 	}
 	if cfg.Sources[0].SourceRole != model.SourceRolePrimary || cfg.Sources[1].SourceRole != model.SourceRoleRadar {
 		t.Fatalf("source roles = %q, %q", cfg.Sources[0].SourceRole, cfg.Sources[1].SourceRole)
+	}
+	if cfg.Sources[2].Type != SourceTypeArcticShift || cfg.Sources[2].SourceRole != model.SourceRoleRadar {
+		t.Fatalf("archive source type/role = %q, %q", cfg.Sources[2].Type, cfg.Sources[2].SourceRole)
 	}
 	if !cfg.SourceShadow.Enabled || cfg.SourceShadow.Retention != 48*time.Hour || cfg.SourceShadow.Timeout != 45*time.Second {
 		t.Fatalf("source shadow = %#v", cfg.SourceShadow)
@@ -1562,6 +1569,46 @@ func TestLoadRejectsInvalidSourceConfig(t *testing.T) {
 			_, err := Load(path)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("Load() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateArcticShiftSourceSubreddit(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		valid bool
+	}{
+		{name: "single community", query: "subreddit=singularity", valid: true},
+		{name: "legacy short name", query: "subreddit=de", valid: true},
+		{name: "letters numbers and underscores", query: "subreddit=AI_Tech2", valid: true},
+		{name: "additional parameter", query: "subreddit=worldnews&limit=25", valid: true},
+		{name: "maximum length", query: "subreddit=" + strings.Repeat("a", 21), valid: true},
+		{name: "missing", query: "limit=25"},
+		{name: "empty", query: "subreddit="},
+		{name: "duplicate", query: "subreddit=singularity&subreddit=singularity"},
+		{name: "multiple communities", query: "subreddit=singularity,worldnews"},
+		{name: "plus", query: "subreddit=singularity%2Bworldnews"},
+		{name: "path", query: "subreddit=r/singularity"},
+		{name: "whitespace", query: "subreddit=%20singularity"},
+		{name: "too long", query: "subreddit=" + strings.Repeat("a", 22)},
+		{name: "malformed encoding", query: "subreddit=singularity&unused=%zz"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := Source{
+				Name:     "Archive Community",
+				URL:      "http://example.com/api/posts/search?" + tt.query,
+				Type:     SourceTypeArcticShift,
+				Category: "AI/科技",
+			}
+			err := validateSource(0, source)
+			if tt.valid && err != nil {
+				t.Fatalf("validateSource() error = %v", err)
+			}
+			if !tt.valid && (err == nil || !strings.Contains(err.Error(), "subreddit query parameter")) {
+				t.Fatalf("validateSource() error = %v, want invalid subreddit", err)
 			}
 		})
 	}

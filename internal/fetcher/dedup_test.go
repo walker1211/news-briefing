@@ -169,3 +169,78 @@ func TestDedupSeparatesBatchDuplicatesFromHistoricalSeen(t *testing.T) {
 		t.Fatalf("SeenBeforeKeys = %#v, want batch duplicate excluded", outcome.SeenBeforeKeys)
 	}
 }
+
+func TestRedditPostIdentityDeduplicatesSlugsAndPreservesDisplayLink(t *testing.T) {
+	first := "http://old.reddit.com/r/Singularity/comments/1yi748q/original_slug/?utm_source=rss#story"
+	second := "https://www.reddit.com/r/singularity/comments/1yi748q/changed_slug/?ref=archive"
+	outcome := DedupInBatch([]model.Article{{Title: "first", Link: first}, {Title: "second", Link: second}})
+	if len(outcome.Articles) != 1 || outcome.Articles[0].Link != first {
+		t.Fatalf("outcome = %#v, want first display link retained", outcome)
+	}
+	if _, ok := outcome.DuplicateKeys["https://www.reddit.com/comments/1yi748q"]; !ok {
+		t.Fatalf("duplicate keys = %#v", outcome.DuplicateKeys)
+	}
+}
+
+func TestRedditPostIdentityMatchesOldSeenAndNewRuns(t *testing.T) {
+	oldURL := "https://reddit.com/r/Singularity/comments/1yi748q/old_title/?utm_campaign=feed"
+	currentURL := "https://www.reddit.com/r/singularity/comments/1yi748q/new_title/"
+	for _, historical := range []string{oldURL, "https://www.reddit.com/comments/1yi748q"} {
+		t.Run(historical, func(t *testing.T) {
+			store := NewSeenStore(t.TempDir())
+			if err := store.Save([]seenEntry{{URL: historical, Time: time.Now()}}); err != nil {
+				t.Fatal(err)
+			}
+			outcome, err := Dedup([]model.Article{{Link: currentURL}}, false, store)
+			if err != nil || len(outcome.Articles) != 0 || len(outcome.SeenBeforeKeys) != 1 {
+				t.Fatalf("outcome=%#v err=%v", outcome, err)
+			}
+			stored, err := store.Load()
+			if err != nil || len(stored) != 1 || stored[0].URL != historical {
+				t.Fatalf("store=%#v err=%v", stored, err)
+			}
+		})
+	}
+	store := NewSeenStore(t.TempDir())
+	first, err := Dedup([]model.Article{{Link: oldURL}}, true, store)
+	if err != nil || len(first.Articles) != 1 {
+		t.Fatalf("first=%#v err=%v", first, err)
+	}
+	second, err := Dedup([]model.Article{{Link: currentURL}}, true, store)
+	if err != nil || len(second.Articles) != 0 || len(second.SeenBeforeKeys) != 1 {
+		t.Fatalf("second=%#v err=%v", second, err)
+	}
+}
+
+func TestRedditPostIdentityBoundaries(t *testing.T) {
+	const canonical = "https://www.reddit.com/comments/1yi748q"
+	for _, link := range []string{
+		"https://reddit.com/r/singularity/comments/1yi748q",
+		"https://www.reddit.com/r/singularity/comments/1yi748q/",
+		"http://old.reddit.com/r/Singularity/comments/1yi748q/a_title/?utm_source=rss",
+	} {
+		if got := canonicalArticleURL(link); got != canonical {
+			t.Errorf("canonicalArticleURL(%q)=%q", link, got)
+		}
+	}
+	for _, link := range []string{
+		"https://www.reddit.com/r/singularity/new/",
+		"https://www.reddit.com/r/singularity/comments/",
+		"https://www.reddit.com/r/singularity/comments/1yi748q/title/commentid/",
+		"https://www.reddit.com/r/singularity/comments/1yi748q/title/?comment=abc",
+		"https://www.reddit.com/r/singularity/comments/1yi748q/title/#t1_abc",
+		"https://www.reddit.com.evil.test/r/singularity/comments/1yi748q/title/",
+		"https://user@reddit.com/r/singularity/comments/1yi748q/title/",
+		"https://reddit.com:443/r/singularity/comments/1yi748q/title/",
+		"ftp://reddit.com/r/singularity/comments/1yi748q/title/",
+		"https://reddit.com/r/singularity/comments/1yi748q/title/?broken=%zz",
+		"https://reddit.com/r/singularity/comments/NOT-ID/title/",
+	} {
+		if got := canonicalArticleURL(link); got != link {
+			t.Errorf("canonicalArticleURL(%q)=%q, want original", link, got)
+		}
+	}
+	if got := canonicalArticleURL(canonical); got != canonical {
+		t.Errorf("canonical key is not idempotent: %q", got)
+	}
+}

@@ -115,13 +115,13 @@ sources:
     type: rss
     category: 国际政治
   - name: Reddit Singularity
-    url: https://www.reddit.com/r/singularity/.rss
-    type: rss
+    url: https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=singularity
+    type: arctic_shift
     category: AI/科技
     source_role: radar
   - name: Reddit WorldNews
-    url: https://www.reddit.com/r/worldnews/.rss
-    type: rss
+    url: https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=worldnews
+    type: arctic_shift
     category: 国际政治
     source_role: radar
   - name: WSJ World
