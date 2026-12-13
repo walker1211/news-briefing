@@ -57,6 +57,7 @@ type xVisibleArticle struct {
 	TargetRaw        string   `json:"targetRaw"`
 	TargetType       string   `json:"targetType"`
 	Provider         string   `json:"provider"`
+	FallbackFor      string   `json:"fallbackFor"`
 	Late             bool     `json:"late"`
 	TargetURL        string   `json:"targetUrl"`
 	SourceURL        string   `json:"sourceUrl"`
@@ -934,7 +935,7 @@ func xVisibleArticleCandidate(item xVisibleArticle, cfg config.XAccountsConfig, 
 				return fetchedCandidate{}, false
 			}
 		}
-		if !xVisibleKeepBackfill(item, article.Published, backfillFrom, backfillTo, cfg.KeepBackfillHours) {
+		if !xVisibleBackfill(item, article.Published, backfillFrom, backfillTo, cfg.KeepBackfillHours) {
 			return fetchedCandidate{}, false
 		}
 	} else if !articleWithinWindow(article, from, to) {
@@ -943,8 +944,19 @@ func xVisibleArticleCandidate(item xVisibleArticle, cfg config.XAccountsConfig, 
 	return fetchedCandidate{Article: article, MatchedKeywords: matchedKeywords(item.Text, keywords), KeepBackfill: item.Late}, true
 }
 
-func xVisibleKeepBackfill(item xVisibleArticle, published, from, to time.Time, hours int) bool {
-	if item.Provider != "keep" || item.TargetType != "account" ||
+func xVisibleBackfill(item xVisibleArticle, published, from, to time.Time, hours int) bool {
+	switch item.Provider {
+	case "keep":
+	case "weir":
+		// The collector only falls back for Keep accounts in the Shanghai
+		// morning window, a 14-hour interval ending at 00:00 UTC.
+		if item.FallbackFor != "keep" || !to.UTC().Truncate(24*time.Hour).Equal(to) || to.Sub(from) != 14*time.Hour {
+			return false
+		}
+	default:
+		return false
+	}
+	if item.TargetType != "account" ||
 		!xVisibleRefreshWindowMatches(xVisibleRefreshWindow{From: item.WindowFrom, To: item.WindowTo}, from, to) ||
 		!xKeepBackfillTime(published, from, to, hours) {
 		return false
