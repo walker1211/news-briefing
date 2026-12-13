@@ -3,6 +3,7 @@ package fetcher
 import (
 	"context"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -107,12 +108,35 @@ func dedupKey(a model.Article) string {
 	return a.Title + "|" + a.Source
 }
 
-// canonicalArticleURL only joins the known official article aliases. Other links
+var redditPostPathPattern = regexp.MustCompile(`^/r/([A-Za-z0-9_]+)/comments/([a-z0-9]+)(?:/[^/]+)?/?$`)
+
+func redditPostIdentity(u *url.URL) (subreddit, id string) {
+	if (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Port() != "" {
+		return "", ""
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "reddit.com", "www.reddit.com", "old.reddit.com":
+	default:
+		return "", ""
+	}
+	post := redditPostPathPattern.FindStringSubmatch(u.Path)
+	query, err := url.ParseQuery(u.RawQuery)
+	if post == nil || err != nil || query.Has("comment") || strings.HasPrefix(u.Fragment, "t1_") {
+		return "", ""
+	}
+	return post[1], post[2]
+}
+
+// canonicalArticleURL joins Reddit post identities and known official article aliases. Other links
 // retain their original keys, including their query strings and fragments.
 func canonicalArticleURL(link string) string {
 	u, err := url.Parse(link)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Port() != "" {
 		return link
+	}
+
+	if _, id := redditPostIdentity(u); id != "" {
+		return "https://www.reddit.com/comments/" + id
 	}
 
 	var canonicalPath string

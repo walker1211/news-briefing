@@ -3,11 +3,14 @@ package fetcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,12 +82,67 @@ func TestApplyDedupUsesBatchModeWhenIgnoreSeen(t *testing.T) {
 	}
 }
 
+func TestOrdinaryWindowAppliesExistingFiltersToArcticShift(t *testing.T) {
+	from := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	to := from.Add(10 * time.Hour)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("after") != strconv.FormatInt(from.Unix()-1, 10) || q.Get("before") != strconv.FormatInt(to.Unix(), 10) {
+			t.Errorf("request did not use the scheduled window: after=%s before=%s", q.Get("after"), q.Get("before"))
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprint(w, "<rss version='2.0'><channel><title>test</title><link>https://www.reddit.com/r/worldnews/</link><description>test</description>")
+		for i, post := range []struct{ title, body string }{
+			{"Treaty exclusive", "<div class='md'><p>[removed]</p></div>"},
+			{"Treaty announcement", "[deleted]"},
+			{"Treaty signed", "Signatories confirmed"},
+			{"Treaty talks", "Negotiations continue"},
+			{"Sports event", "Final score"},
+		} {
+			link := fmt.Sprintf("https://www.reddit.com/r/worldnews/comments/p%d/story/", i)
+			published := to.Add(-time.Duration(i+1) * time.Hour).Format(time.RFC1123Z)
+			fmt.Fprintf(w, "<item><title>%s</title><link>%s</link><guid>%s</guid><pubDate>%s</pubDate><description><![CDATA[%s]]></description></item>", post.title, link, link, published, post.body)
+		}
+		fmt.Fprint(w, "</channel></rss>")
+	}))
+	defer server.Close()
+
+	const name = "Reddit WorldNews"
+	const category = "国际政治"
+	cfg := &config.Config{
+		Sources: []config.Source{{Name: name, Type: config.SourceTypeArcticShift, SourceRole: model.SourceRoleRadar,
+			URL: server.URL + "/api/posts/search?subreddit=worldnews", Category: category}},
+		Filters: config.FiltersConfig{
+			Categories: map[string]config.CategoryFilterConfig{category: {IncludeKeywords: []string{"treaty"}}},
+			Sources:    map[string]config.SourceFilterConfig{name: {MaxArticles: 1}},
+		},
+	}
+	got, err := NewClient(server.Client()).FetchWindowOrdinaryDetailedContext(context.Background(), cfg, from, to, false, true)
+	if err != nil || len(got.Failed) != 0 {
+		t.Fatalf("fetch: %v, failures %v", err, got.Failed)
+	}
+	if len(got.Articles) != 1 || got.Articles[0].Source != name || got.Articles[0].SourceRole != model.SourceRoleRadar || got.Articles[0].Title != "Treaty signed" {
+		t.Fatalf("accepted articles: %+v", got.Articles)
+	}
+	if len(got.SourceStats.Sources) != 1 {
+		t.Fatalf("source stats: %+v", got.SourceStats.Sources)
+	}
+	stats := got.SourceStats.Sources[0]
+	if stats.Type != "reddit" || stats.Fetched != 5 || stats.InWindow != 5 || stats.KeywordMatched != 2 ||
+		stats.FilteredArchiveRemoved != 2 || got.SourceStats.Totals.FilteredArchiveRemoved != 2 || stats.FilteredKeywordMiss != 1 || stats.FilteredSourceLimit != 1 {
+		t.Fatalf("source stats: %+v", stats)
+	}
+	if len(got.FilteredArticles) != 2 {
+		t.Fatalf("expected only the keyword miss and capped article in the optional appendix, got %+v", got.FilteredArticles)
+	}
+}
+
 func TestFetchWindowUsesExplicitBounds(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	from := time.Date(2026, 3, 18, 8, 0, 0, 0, loc)
 	to := time.Date(2026, 3, 18, 14, 0, 0, 0, loc)
 
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{{
 			Source: config.Source{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 			Candidates: []fetchedCandidate{
@@ -123,7 +181,7 @@ func TestFetchWindowOrdinaryDetailedExcludesXVisibleInputs(t *testing.T) {
 		Category:  "AI/科技",
 		Published: from.Add(time.Hour),
 	}
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{{
 			Source:     config.Source{Name: ordinary.Source, Type: config.SourceTypeRSS, Category: ordinary.Category},
 			Candidates: []fetchedCandidate{{Article: ordinary}},
@@ -175,7 +233,7 @@ func TestFetchWindowReturnsFailedSourcesWhenDedupErrors(t *testing.T) {
 
 	from := time.Date(2026, 3, 18, 8, 0, 0, 0, time.UTC)
 	to := from.Add(6 * time.Hour)
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{{
 			Source: config.Source{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 			Candidates: []fetchedCandidate{{
@@ -205,7 +263,7 @@ func TestFetchWindowFiltersCandidatesAndPreservesFailures(t *testing.T) {
 		{Name: "HN", Type: config.SourceTypeHackerNews, Category: "AI/科技"},
 	}}
 
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{{
 			Source: config.Source{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 			Candidates: []fetchedCandidate{
@@ -235,7 +293,7 @@ func TestFetchWindowDetailedReturnsFilteredCandidates(t *testing.T) {
 		{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 	}}
 
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{{
 			Source: config.Source{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 			Candidates: []fetchedCandidate{
@@ -283,7 +341,7 @@ func TestFetchWindowDetailedAppliesCategoryFiltersExcludesSourceLimitsAndStats(t
 			},
 		},
 	}
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{
 			{
 				Source: config.Source{Name: "Hacker News", Type: config.SourceTypeHackerNews, Category: "AI/科技"},
@@ -342,7 +400,7 @@ func TestSourceLimitRanksImportantOlderArticleAndKeepsSourcesIndependent(t *test
 			"other":   {MaxArticles: 1},
 		}},
 	}
-	fetchAll := func(context.Context, *config.Config, time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(context.Context, *config.Config, time.Time, time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{
 			{Source: config.Source{Name: "limited"}, Candidates: []fetchedCandidate{
 				{Article: model.Article{Title: "AI blocked data breach", Link: "excluded", Source: "limited", Published: from.Add(21 * time.Hour)}},
@@ -437,7 +495,7 @@ func TestFetchWindowDetailedDoesNotMarkFilteredCandidatesSeen(t *testing.T) {
 		{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 	}}
 
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{{
 			Source: config.Source{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 			Candidates: []fetchedCandidate{
@@ -476,7 +534,7 @@ func TestFetchWindowDedupsAcceptedCandidates(t *testing.T) {
 	to := from.Add(6 * time.Hour)
 	cfg := &config.Config{Output: config.OutputCfg{Dir: "output"}, Sources: []config.Source{{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"}}}
 
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return []sourceFetchResult{{
 			Source: config.Source{Name: "RSS", Type: config.SourceTypeRSS, Category: "AI/科技"},
 			Candidates: []fetchedCandidate{
@@ -513,8 +571,8 @@ func TestFetchWindowIncludesDocsPageCandidate(t *testing.T) {
 		}, nil
 	}
 
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
-		return fetchAllSourcesDetailedWith(ctx, cfg, since, fetchers, sleepContext)
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
+		return fetchAllSourcesDetailedWith(ctx, cfg, since, until, fetchers, sleepContext)
 	}
 	articles, failed, err := fetchWindowContext(context.Background(), cfg, from, to, false, true, fetchAll)
 	if err != nil {
@@ -537,8 +595,8 @@ func TestFetchWindowRejectsUnacceptedDocsPageCandidate(t *testing.T) {
 		return sourceFetchResult{Source: src}, nil
 	}
 
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
-		return fetchAllSourcesDetailedWith(ctx, cfg, since, fetchers, sleepContext)
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
+		return fetchAllSourcesDetailedWith(ctx, cfg, since, until, fetchers, sleepContext)
 	}
 	articles, failed, err := fetchWindowContext(context.Background(), cfg, from, to, false, true, fetchAll)
 	if err != nil {
@@ -608,7 +666,7 @@ func TestClientFetchAllSourcesRetriesRedditSerially(t *testing.T) {
 	})})
 
 	sleep := func(context.Context, time.Duration) error { return nil }
-	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), &config.Config{Sources: []config.Source{{Name: "reddit", Type: config.SourceTypeReddit, URL: "https://example.com/reddit.json"}}}, time.Time{}, client.serialSourceFetchers(sleep), sleep)
+	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), &config.Config{Sources: []config.Source{{Name: "reddit", Type: config.SourceTypeReddit, URL: "https://example.com/reddit.json"}}}, time.Time{}, time.Now(), client.serialSourceFetchers(sleep), sleep)
 	if err != nil {
 		t.Fatalf("fetchAllSourcesDetailed() error = %v", err)
 	}
@@ -745,7 +803,7 @@ func TestFetchAllSourcesDetailedUsesConfiguredRetry(t *testing.T) {
 		return nil
 	}
 
-	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Now().Add(-time.Hour), fetchers, sleep)
+	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Now().Add(-time.Hour), time.Now(), fetchers, sleep)
 	if err != nil {
 		t.Fatalf("fetchAllSourcesDetailedWith() error = %v", err)
 	}
@@ -815,7 +873,7 @@ func TestFetchWindowContextReturnsContextErrorAfterFetchCancellation(t *testing.
 	from := time.Now().Add(-time.Hour)
 	to := time.Now()
 	cfg := &config.Config{Output: config.OutputCfg{Dir: t.TempDir()}}
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		cancel()
 		return []sourceFetchResult{{
 			Source: config.Source{Name: "RSS", Type: config.SourceTypeRSS},
@@ -849,7 +907,7 @@ func TestFetchAllSourcesDetailedReturnsContextErrorAfterCancellation(t *testing.
 		}, nil
 	}
 
-	_, _, err := fetchAllSourcesDetailedWith(ctx, &config.Config{Sources: []config.Source{{Name: "RSS", Type: config.SourceTypeRSS}}}, time.Now().Add(-time.Hour), fetchers, sleepContext)
+	_, _, err := fetchAllSourcesDetailedWith(ctx, &config.Config{Sources: []config.Source{{Name: "RSS", Type: config.SourceTypeRSS}}}, time.Now().Add(-time.Hour), time.Now(), fetchers, sleepContext)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("fetchAllSourcesDetailed() error = %v, want context.Canceled", err)
 	}
@@ -900,7 +958,7 @@ func TestFetchAllSourcesSerializesRedditByType(t *testing.T) {
 		{Name: "reddit-2", Type: config.SourceTypeReddit, URL: "https://api.example.com/reddit2"},
 	}}
 
-	_, _, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Time{}, fetchers, sleep)
+	_, _, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Time{}, time.Now(), fetchers, sleep)
 	if err != nil {
 		t.Fatalf("fetchAllSourcesDetailed() error = %v", err)
 	}
@@ -933,7 +991,7 @@ func TestFetchAllSourcesUsesConfiguredRedditSourceGap(t *testing.T) {
 		},
 	}
 
-	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Time{}, fetchers, sleep)
+	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Time{}, time.Now(), fetchers, sleep)
 	if err != nil {
 		t.Fatalf("fetchAllSourcesDetailed() error = %v", err)
 	}
@@ -970,7 +1028,7 @@ func TestFetchAllSourcesSerializesRedditRSSByHost(t *testing.T) {
 		{Name: "Reddit WorldNews", Type: config.SourceTypeRSS, URL: "https://www.reddit.com/r/worldnews/.rss"},
 	}}
 
-	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Time{}, fetchers, sleep)
+	_, failed, err := fetchAllSourcesDetailedWith(context.Background(), cfg, time.Time{}, time.Now(), fetchers, sleep)
 	if err != nil {
 		t.Fatalf("fetchAllSourcesDetailed() error = %v", err)
 	}

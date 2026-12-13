@@ -20,41 +20,43 @@ type SourceStatsWindow struct {
 }
 
 type SourceStatsTotals struct {
-	Fetched               int   `json:"fetched"`
-	InWindow              int   `json:"in_window"`
-	KeywordMatched        int   `json:"keyword_matched"`
-	Filtered              int   `json:"filtered"`
-	FilteredKeywordMiss   int   `json:"filtered_keyword_miss"`
-	FilteredExcluded      int   `json:"filtered_excluded"`
-	FilteredSourceLimit   int   `json:"filtered_source_limit"`
-	AcceptedBeforeDedup   int   `json:"accepted_before_dedup"`
-	AcceptedAfterDedup    int   `json:"accepted_after_dedup"`
-	EnteredAI             int   `json:"entered_ai"`
-	SelectedFinal         int   `json:"selected_final"`
-	FetchDurationMS       int64 `json:"fetch_duration_ms"`
-	ResponseBytes         int64 `json:"response_bytes"`
-	SanitizedControlChars int   `json:"sanitized_control_chars,omitempty"`
+	Fetched                int   `json:"fetched"`
+	InWindow               int   `json:"in_window"`
+	KeywordMatched         int   `json:"keyword_matched"`
+	Filtered               int   `json:"filtered"`
+	FilteredKeywordMiss    int   `json:"filtered_keyword_miss"`
+	FilteredExcluded       int   `json:"filtered_excluded"`
+	FilteredArchiveRemoved int   `json:"filtered_archive_removed,omitempty"`
+	FilteredSourceLimit    int   `json:"filtered_source_limit"`
+	AcceptedBeforeDedup    int   `json:"accepted_before_dedup"`
+	AcceptedAfterDedup     int   `json:"accepted_after_dedup"`
+	EnteredAI              int   `json:"entered_ai"`
+	SelectedFinal          int   `json:"selected_final"`
+	FetchDurationMS        int64 `json:"fetch_duration_ms"`
+	ResponseBytes          int64 `json:"response_bytes"`
+	SanitizedControlChars  int   `json:"sanitized_control_chars,omitempty"`
 }
 
 type SourceStatsEntry struct {
-	Source                string `json:"source"`
-	Type                  string `json:"type,omitempty"`
-	Category              string `json:"category,omitempty"`
-	Fetched               int    `json:"fetched"`
-	InWindow              int    `json:"in_window"`
-	KeywordMatched        int    `json:"keyword_matched"`
-	Filtered              int    `json:"filtered"`
-	FilteredKeywordMiss   int    `json:"filtered_keyword_miss"`
-	FilteredExcluded      int    `json:"filtered_excluded"`
-	FilteredSourceLimit   int    `json:"filtered_source_limit"`
-	AcceptedBeforeDedup   int    `json:"accepted_before_dedup"`
-	AcceptedAfterDedup    int    `json:"accepted_after_dedup"`
-	EnteredAI             int    `json:"entered_ai"`
-	SelectedFinal         int    `json:"selected_final"`
-	FetchDurationMS       int64  `json:"fetch_duration_ms,omitempty"`
-	ResponseBytes         int64  `json:"response_bytes,omitempty"`
-	CacheStatus           string `json:"cache_status,omitempty"`
-	SanitizedControlChars int    `json:"sanitized_control_chars,omitempty"`
+	Source                 string `json:"source"`
+	Type                   string `json:"type,omitempty"`
+	Category               string `json:"category,omitempty"`
+	Fetched                int    `json:"fetched"`
+	InWindow               int    `json:"in_window"`
+	KeywordMatched         int    `json:"keyword_matched"`
+	Filtered               int    `json:"filtered"`
+	FilteredKeywordMiss    int    `json:"filtered_keyword_miss"`
+	FilteredExcluded       int    `json:"filtered_excluded"`
+	FilteredArchiveRemoved int    `json:"filtered_archive_removed,omitempty"`
+	FilteredSourceLimit    int    `json:"filtered_source_limit"`
+	AcceptedBeforeDedup    int    `json:"accepted_before_dedup"`
+	AcceptedAfterDedup     int    `json:"accepted_after_dedup"`
+	EnteredAI              int    `json:"entered_ai"`
+	SelectedFinal          int    `json:"selected_final"`
+	FetchDurationMS        int64  `json:"fetch_duration_ms,omitempty"`
+	ResponseBytes          int64  `json:"response_bytes,omitempty"`
+	CacheStatus            string `json:"cache_status,omitempty"`
+	SanitizedControlChars  int    `json:"sanitized_control_chars,omitempty"`
 }
 
 type SourceStatsError struct {
@@ -150,6 +152,7 @@ func (report *SourceStatsReport) RecalculateTotals() {
 		totals.Filtered += source.Filtered
 		totals.FilteredKeywordMiss += source.FilteredKeywordMiss
 		totals.FilteredExcluded += source.FilteredExcluded
+		totals.FilteredArchiveRemoved += source.FilteredArchiveRemoved
 		totals.FilteredSourceLimit += source.FilteredSourceLimit
 		totals.AcceptedBeforeDedup += source.AcceptedBeforeDedup
 		totals.AcceptedAfterDedup += source.AcceptedAfterDedup

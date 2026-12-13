@@ -41,11 +41,12 @@ type Config struct {
 }
 
 const (
-	SourceTypeRSS        = "rss"
-	SourceTypeHackerNews = "hackernews"
-	SourceTypeReddit     = "reddit"
-	SourceTypeDocsPage   = "docs_page"
-	SourceTypeRepoPage   = "repo_page"
+	SourceTypeRSS         = "rss"
+	SourceTypeHackerNews  = "hackernews"
+	SourceTypeReddit      = "reddit"
+	SourceTypeArcticShift = "arctic_shift"
+	SourceTypeDocsPage    = "docs_page"
+	SourceTypeRepoPage    = "repo_page"
 
 	WatchTypeAnthropicSupport = "anthropic_support"
 	WatchTypeAnnouncementPage = "announcement_page"
@@ -444,14 +445,16 @@ func applySchedulePrefetchWaitTimeout(cfg *Config) error {
 }
 
 var supportedSourceTypes = map[string]struct{}{
-	SourceTypeRSS:        {},
-	SourceTypeHackerNews: {},
-	SourceTypeReddit:     {},
-	SourceTypeDocsPage:   {},
-	SourceTypeRepoPage:   {},
+	SourceTypeRSS:         {},
+	SourceTypeHackerNews:  {},
+	SourceTypeReddit:      {},
+	SourceTypeArcticShift: {},
+	SourceTypeDocsPage:    {},
+	SourceTypeRepoPage:    {},
 }
 
 var environmentVariableNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var subredditNamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,21}$`)
 
 var supportedWatchTypes = map[string]struct{}{
 	WatchTypeAnthropicSupport: {},
@@ -1163,6 +1166,14 @@ func validateSourceAt(prefix string, source Source) error {
 	if err := validateHTTPURL(prefix+".url", source.URL); err != nil {
 		return err
 	}
+	if kind == SourceTypeArcticShift {
+		parsedURL, _ := url.Parse(strings.TrimSpace(source.URL))
+		query, err := url.ParseQuery(parsedURL.RawQuery)
+		subreddits := query["subreddit"]
+		if err != nil || len(subreddits) != 1 || !subredditNamePattern.MatchString(subreddits[0]) {
+			return fmt.Errorf("validate %s.url: arctic_shift sources require one valid subreddit query parameter", prefix)
+		}
+	}
 	accessKeyEnv := strings.TrimSpace(source.RSSHubAccessKeyEnv)
 	if accessKeyEnv == "" {
 		return nil
@@ -1190,7 +1201,7 @@ func defaultSourceRole(sourceType string) string {
 	switch strings.TrimSpace(sourceType) {
 	case SourceTypeDocsPage, SourceTypeRepoPage:
 		return model.SourceRolePrimary
-	case SourceTypeHackerNews, SourceTypeReddit:
+	case SourceTypeHackerNews, SourceTypeReddit, SourceTypeArcticShift:
 		return model.SourceRoleRadar
 	default:
 		return model.SourceRoleOriginal

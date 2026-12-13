@@ -35,7 +35,7 @@ func TestFetchWindowDetailedIncludesXVisibleNDJSON(t *testing.T) {
 	}
 	from := time.Date(2026, 5, 19, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC)
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return nil, nil, nil
 	}
 
@@ -418,7 +418,7 @@ func TestFetchWindowDetailedUsesExplicitXVisibleWindowWhenLookbackConfigured(t *
 	}
 	from := time.Date(2026, 5, 20, 7, 0, 0, 0, loc)
 	to := time.Date(2026, 5, 20, 18, 0, 0, 0, loc)
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return nil, nil, nil
 	}
 
@@ -455,7 +455,7 @@ func TestFetchWindowDetailedWithXLookbackUsesConfiguredLookback(t *testing.T) {
 	}
 	from := time.Date(2026, 5, 19, 6, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 5, 19, 12, 0, 0, 0, time.UTC)
-	fetchAll := func(ctx context.Context, cfg *config.Config, since time.Time) ([]sourceFetchResult, []FailedSource, error) {
+	fetchAll := func(ctx context.Context, cfg *config.Config, since, until time.Time) ([]sourceFetchResult, []FailedSource, error) {
 		return nil, nil, nil
 	}
 
