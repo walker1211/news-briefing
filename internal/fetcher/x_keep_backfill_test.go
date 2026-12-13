@@ -51,7 +51,7 @@ func TestXKeepBackfillRequiresMatchingWindowAndOwner(t *testing.T) {
 		{name: "disabled", hours: 0},
 		{name: "invalid config", hours: 49},
 		{name: "unmarked", hours: 48, change: func(it *xVisibleArticle) { it.Late = false }},
-		{name: "other provider", hours: 48, change: func(it *xVisibleArticle) { it.Provider = "weir" }},
+		{name: "other provider", hours: 48, change: func(it *xVisibleArticle) { it.Provider = "other" }},
 		{name: "no provider", hours: 48, change: func(it *xVisibleArticle) { it.Provider = "" }},
 		{name: "search row", hours: 48, change: func(it *xVisibleArticle) { it.TargetType = "search" }},
 		{name: "invalid owner", hours: 48, change: func(it *xVisibleArticle) {
@@ -101,10 +101,57 @@ func TestXKeepBackfillRequiresMatchingWindowAndOwner(t *testing.T) {
 	}
 }
 
-func TestFetchXKeepBackfillKeepsPublishedAndRespectsFiltersAndSeen(t *testing.T) {
+func TestXWeirBackfillRequiresFallbackMarkerAndMorningWindow(t *testing.T) {
+	morning := time.Date(2026, 12, 13, 8, 0, 0, 0, time.FixedZone("CST", 8*60*60))
+	accounts := map[string]struct{}{"example": {}}
+	cfg := config.XAccountsConfig{Category: "AI", KeepBackfillHours: 48, OriginalOnly: true}
+	for _, test := range []struct {
+		name     string
+		to       time.Time
+		duration time.Duration
+		fallback string
+		want     bool
+	}{
+		{"morning", morning, 14 * time.Hour, "keep", true},
+		{"ordinary Weir", morning, 14 * time.Hour, "", false},
+		{"unknown fallback", morning, 14 * time.Hour, "other", false},
+		{"evening", morning.Add(10 * time.Hour), 10 * time.Hour, "keep", false},
+		{"wrong duration", morning, 13 * time.Hour, "keep", false},
+		{"wrong ending hour", morning.Add(time.Hour), 14 * time.Hour, "keep", false},
+		{"fractional second", morning.Add(time.Nanosecond), 14 * time.Hour, "keep", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			from := test.to.Add(-test.duration)
+			item := keepBackfillFixture(from, test.to)
+			item.WindowFrom = from.Format(time.RFC3339Nano)
+			item.WindowTo = test.to.Format(time.RFC3339Nano)
+			item.Provider = "weir"
+			item.FallbackFor = test.fallback
+			candidate, ok := xVisibleArticleCandidate(item, cfg, nil, from, test.to, accounts, nil)
+			if ok != test.want || candidate.KeepBackfill != test.want {
+				t.Fatalf("got accepted=%t backfill=%t, want %t", ok, candidate.KeepBackfill, test.want)
+			}
+		})
+	}
+}
+
+func TestFetchXBackfillKeepsPublishedAndRespectsFiltersAndSeen(t *testing.T) {
+	for _, provider := range []string{"keep", "weir"} {
+		t.Run(provider, func(t *testing.T) {
+			testFetchXBackfill(t, provider)
+		})
+	}
+}
+
+func testFetchXBackfill(t *testing.T, provider string) {
+	t.Helper()
 	to := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	from := to.Add(-14 * time.Hour)
 	late := keepBackfillFixture(from, to)
+	late.Provider = provider
+	if provider == "weir" {
+		late.FallbackFor = "keep"
+	}
 	current := late
 	current.Text = "Current AI post"
 	current.Late = false
@@ -189,6 +236,8 @@ func TestFetchXKeepBackfillFromMultipleArchives(t *testing.T) {
 	historyDir := t.TempDir()
 	later := keepBackfillFixture(between, to)
 	outside := keepBackfillFixture(from, between)
+	outside.Provider = "weir"
+	outside.FallbackFor = "keep"
 	outside.StatusURL = "https://x.com/example/status/2000"
 	wrongArchive := later
 	wrongArchive.StatusURL = "https://x.com/example/status/3000"
