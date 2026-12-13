@@ -216,6 +216,8 @@ x_accounts:
   refresh_reconcile_interval: 1m
   refresh_heartbeat_stale_after: 3m
   max_posts_per_target: 10
+  # 0 disables Keep backfill. Up to 48 hours from the scheduled window end.
+  keep_backfill_hours: 0
   original_only: true
   category: AI/科技
   accounts:

@@ -23,6 +23,10 @@ import (
 const xVisibleSourceName = "X Visible"
 
 var xVisibleHistoryPeriodPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`)
+var xFeedFailurePattern = regexp.MustCompile(`^(?:(?:weir|keep)_(?:http_[345][0-9]{2}|invalid_(?:response|charge|feed|xml|cursor|handle|limit)|aborted|cancelled|timeout|missing_key|not_free|unavailable|response_too_large|feed_too_large|profile_mismatch|request_failed|read_failed|interrupted|state_error)|budget|time_budget|cursor_loop)$`)
+
+var xStatusPathPattern = regexp.MustCompile(`^/([A-Za-z0-9_]{1,15})/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$`)
+var xInternalStatusPathPattern = regexp.MustCompile(`^/i/(?:web/)?status/([0-9]+)/?$`)
 
 type xVisibleReadOptions struct {
 	completedBy time.Time
@@ -37,8 +41,9 @@ type xVisibleHistoryArchive struct {
 }
 
 type xVisibleNDJSONInput struct {
-	name string
-	path string
+	name          string
+	path          string
+	archiveWindow *xVisibleRefreshWindow
 }
 
 type xVisibleStatusWarningInput struct {
@@ -51,6 +56,8 @@ type xVisibleArticle struct {
 	SchemaVersion    int      `json:"schemaVersion"`
 	TargetRaw        string   `json:"targetRaw"`
 	TargetType       string   `json:"targetType"`
+	Provider         string   `json:"provider"`
+	Late             bool     `json:"late"`
 	TargetURL        string   `json:"targetUrl"`
 	SourceURL        string   `json:"sourceUrl"`
 	FinalURL         string   `json:"finalUrl"`
@@ -118,6 +125,7 @@ type xVisibleRefreshTargetSummary struct {
 }
 
 type xVisibleRefreshTargetDetails struct {
+	ProviderChecks   json.RawMessage `json:"providerChecks"`
 	TargetRaw        string          `json:"targetRaw"`
 	TargetType       string          `json:"targetType"`
 	TargetURL        string          `json:"targetUrl"`
@@ -184,8 +192,8 @@ func fetchXVisibleHistoryNDJSON(ctx context.Context, cfg config.XAccountsConfig,
 	for _, archive := range archives {
 		statuses = append(statuses, xVisibleStatusWarningInput{name: "X history status/" + archive.name, status: archive.status})
 		inputs = append(inputs,
-			xVisibleNDJSONInput{name: "X accounts history/" + archive.name, path: filepath.Join(archive.dir, "accounts.ndjson.gz")},
-			xVisibleNDJSONInput{name: "X searches history/" + archive.name, path: filepath.Join(archive.dir, "searches.ndjson.gz")},
+			xVisibleNDJSONInput{name: "X accounts history/" + archive.name, path: filepath.Join(archive.dir, "accounts.ndjson.gz"), archiveWindow: &archive.status.Window},
+			xVisibleNDJSONInput{name: "X searches history/" + archive.name, path: filepath.Join(archive.dir, "searches.ndjson.gz"), archiveWindow: &archive.status.Window},
 		)
 	}
 	return collectXVisibleNDJSON(ctx, cfg, keywords, from, to, inputs, statuses, failed)
@@ -193,7 +201,12 @@ func fetchXVisibleHistoryNDJSON(ctx context.Context, cfg config.XAccountsConfig,
 
 func collectXVisibleNDJSON(ctx context.Context, cfg config.XAccountsConfig, keywords []string, from time.Time, to time.Time, inputs []xVisibleNDJSONInput, statuses []xVisibleStatusWarningInput, failed []FailedSource) ([]sourceFetchResult, []FailedSource, error) {
 	allowedAccounts := xAccountHandleSet(cfg.Accounts)
-	seen := map[string]struct{}{}
+	type collectedCandidate struct {
+		target    string
+		candidate fetchedCandidate
+	}
+	var collected []collectedCandidate
+	seen := map[string]int{}
 	coverageWarnings := map[string]FailedSource{}
 	for _, input := range statuses {
 		if !xVisibleRefreshWindowOverlaps(input.status.Window, from, to) {
@@ -205,8 +218,6 @@ func collectXVisibleNDJSON(ctx context.Context, cfg config.XAccountsConfig, keyw
 	if limit < 1 {
 		limit = config.DefaultXMaxPostsPerTarget
 	}
-	groupedCandidates := map[string][]fetchedCandidate{}
-	var targetOrder []string
 	for _, input := range inputs {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -228,21 +239,29 @@ func collectXVisibleNDJSON(ctx context.Context, cfg config.XAccountsConfig, keyw
 					}
 				}
 			}
-			candidate, ok := xVisibleArticleCandidate(item, cfg.Category, keywords, from, to, allowedAccounts, cfg.OriginalOnly)
+			candidate, ok := xVisibleArticleCandidate(item, cfg, keywords, from, to, allowedAccounts, input.archiveWindow)
 			if !ok {
 				continue
 			}
 			key := xVisibleDedupKey(item)
-			if _, exists := seen[key]; exists {
+			target := xVisibleLimitTarget(item)
+			if index, exists := seen[key]; exists {
+				if collected[index].candidate.KeepBackfill && !candidate.KeepBackfill {
+					collected[index] = collectedCandidate{target, candidate}
+				}
 				continue
 			}
-			seen[key] = struct{}{}
-			target := xVisibleLimitTarget(item)
-			if _, exists := groupedCandidates[target]; !exists {
-				targetOrder = append(targetOrder, target)
-			}
-			groupedCandidates[target] = append(groupedCandidates[target], candidate)
+			seen[key] = len(collected)
+			collected = append(collected, collectedCandidate{target, candidate})
 		}
+	}
+	groupedCandidates := map[string][]fetchedCandidate{}
+	var targetOrder []string
+	for _, item := range collected {
+		if _, exists := groupedCandidates[item.target]; !exists {
+			targetOrder = append(targetOrder, item.target)
+		}
+		groupedCandidates[item.target] = append(groupedCandidates[item.target], item.candidate)
 	}
 	var candidates []fetchedCandidate
 	for _, target := range targetOrder {
@@ -689,6 +708,20 @@ func xVisibleRefreshSummaryWarning(summary *xVisibleRefreshTargetSummary, target
 }
 
 func xVisibleRefreshTargetWarning(target xVisibleRefreshTargetDetails) *FailedSource {
+	if len(target.ProviderChecks) != 0 {
+		if target.OK && strings.TrimSpace(target.Error) == "" {
+			return nil
+		}
+		// The local status contains route names and URLs. Only forward known
+		// collector codes in diagnostics that can reach an email.
+		codes := strings.Split(target.Error, ", ")
+		for _, code := range codes {
+			if !xFeedFailurePattern.MatchString(code) {
+				return &FailedSource{Name: "X feed", Err: errors.New("feed_unavailable")}
+			}
+		}
+		return &FailedSource{Name: "X feed", Err: errors.New(target.Error)}
+	}
 	loadStopReason := strings.TrimSpace(target.LoadStopReason)
 	messageParts := []string(nil)
 	if xVisibleProblemLoadStopReason(loadStopReason) {
@@ -881,12 +914,52 @@ func xVisibleCoverageWarning(item xVisibleArticle, from, to time.Time) *FailedSo
 	}
 }
 
-func xVisibleArticleCandidate(item xVisibleArticle, category string, keywords []string, from time.Time, to time.Time, allowedAccounts map[string]struct{}, originalOnly bool) (fetchedCandidate, bool) {
-	article, ok := xVisibleArticleModel(item, category, allowedAccounts, originalOnly)
-	if !ok || !articleWithinWindow(article, from, to) {
+func xVisibleArticleCandidate(item xVisibleArticle, cfg config.XAccountsConfig, keywords []string, from time.Time, to time.Time, allowedAccounts map[string]struct{}, archiveWindow *xVisibleRefreshWindow) (fetchedCandidate, bool) {
+	article, ok := xVisibleArticleModel(item, cfg.Category, allowedAccounts, cfg.OriginalOnly)
+	if !ok {
 		return fetchedCandidate{}, false
 	}
-	return fetchedCandidate{Article: article, MatchedKeywords: matchedKeywords(item.Text, keywords)}, true
+	if item.Late {
+		backfillFrom, backfillTo := from, to
+		if archiveWindow != nil {
+			var fromErr, toErr error
+			backfillFrom, fromErr = time.Parse(time.RFC3339, strings.TrimSpace(archiveWindow.From))
+			backfillTo, toErr = time.Parse(time.RFC3339, strings.TrimSpace(archiveWindow.To))
+			if fromErr != nil || toErr != nil || backfillFrom.Before(from) || backfillTo.After(to) {
+				return fetchedCandidate{}, false
+			}
+			// A wider history query selects by original publication time. Only an
+			// exact replay may include posts published before the requested start.
+			if (!backfillFrom.Equal(from) || !backfillTo.Equal(to)) && !articleWithinWindow(article, from, to) {
+				return fetchedCandidate{}, false
+			}
+		}
+		if !xVisibleKeepBackfill(item, article.Published, backfillFrom, backfillTo, cfg.KeepBackfillHours) {
+			return fetchedCandidate{}, false
+		}
+	} else if !articleWithinWindow(article, from, to) {
+		return fetchedCandidate{}, false
+	}
+	return fetchedCandidate{Article: article, MatchedKeywords: matchedKeywords(item.Text, keywords), KeepBackfill: item.Late}, true
+}
+
+func xVisibleKeepBackfill(item xVisibleArticle, published, from, to time.Time, hours int) bool {
+	if item.Provider != "keep" || item.TargetType != "account" ||
+		!xVisibleRefreshWindowMatches(xVisibleRefreshWindow{From: item.WindowFrom, To: item.WindowTo}, from, to) ||
+		!xKeepBackfillTime(published, from, to, hours) {
+		return false
+	}
+	status, err := url.Parse(strings.TrimSpace(item.StatusURL))
+	if err != nil {
+		return false
+	}
+	author, id := xStatusIdentity(status)
+	return id != "" && author != "" && strings.EqualFold(author, xVisibleHandle(item))
+}
+
+func xKeepBackfillTime(published, from, to time.Time, hours int) bool {
+	return hours > 0 && hours <= 48 && to.After(from) && published.Before(from) &&
+		!published.Before(to.Add(-time.Duration(hours)*time.Hour))
 }
 
 func xVisibleArticleModel(item xVisibleArticle, category string, allowedAccounts map[string]struct{}, originalOnly bool) (model.Article, bool) {
@@ -1080,9 +1153,27 @@ func xVisibleTitle(item xVisibleArticle) string {
 
 func xVisibleDedupKey(item xVisibleArticle) string {
 	if strings.TrimSpace(item.StatusURL) != "" {
-		return strings.TrimSpace(item.StatusURL)
+		return canonicalArticleURL(strings.TrimSpace(item.StatusURL))
 	}
 	return strings.TrimSpace(item.FinalURL) + "\n" + strings.TrimSpace(item.Text)
+}
+
+func xStatusIdentity(u *url.URL) (author, id string) {
+	if (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Port() != "" {
+		return "", ""
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com":
+	default:
+		return "", ""
+	}
+	if match := xInternalStatusPathPattern.FindStringSubmatch(u.Path); match != nil {
+		return "", match[1]
+	}
+	if match := xStatusPathPattern.FindStringSubmatch(u.Path); match != nil {
+		return match[1], match[2]
+	}
+	return "", ""
 }
 
 func expandHomePath(path string) string {
