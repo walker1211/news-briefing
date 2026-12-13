@@ -668,6 +668,7 @@ x_accounts:
   history_dir: /tmp/rsshub-stack/history
   lookback: 24h
   max_posts_per_target: 10
+  keep_backfill_hours: 48
   original_only: true
   category: AI/科技
   accounts:
@@ -701,6 +702,9 @@ x_accounts:
 	if cfg.XAccounts.MaxPostsPerTarget != 10 {
 		t.Fatalf("XAccounts.MaxPostsPerTarget = %d, want 10", cfg.XAccounts.MaxPostsPerTarget)
 	}
+	if cfg.XAccounts.KeepBackfillHours != 48 {
+		t.Fatalf("XAccounts.KeepBackfillHours = %d, want 48", cfg.XAccounts.KeepBackfillHours)
+	}
 	if !cfg.XAccounts.OriginalOnly {
 		t.Fatalf("XAccounts.OriginalOnly = false, want true")
 	}
@@ -709,6 +713,20 @@ x_accounts:
 	}
 	if got := []string{cfg.XAccounts.Accounts[0].Handle, cfg.XAccounts.Accounts[1].Handle}; !reflect.DeepEqual(got, []string{"OpenAIDevs", "thsottiaux"}) {
 		t.Fatalf("XAccounts handles = %v", got)
+	}
+}
+
+func TestValidateKeepBackfillHours(t *testing.T) {
+	for _, hours := range []int{-1, 0, 1, 48, 49} {
+		cfg := XAccountsConfig{MaxPostsPerTarget: 1, Category: "AI", KeepBackfillHours: hours}
+		err := validateXAccounts(cfg)
+		if hours >= 0 && hours <= 48 {
+			if err != nil {
+				t.Errorf("validateXAccounts(%d) = %v", hours, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "x_accounts.keep_backfill_hours") {
+			t.Errorf("validateXAccounts(%d) = %v, want keep_backfill_hours validation error", hours, err)
+		}
 	}
 }
 

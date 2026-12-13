@@ -128,6 +128,7 @@ func fetchRetryDelay(settings fetchRetrySettings, failedAttempt int) time.Durati
 
 type fetchedCandidate struct {
 	RemovedByArchive bool
+	KeepBackfill     bool
 	Article          model.Article
 	MatchedKeywords  []string
 }
@@ -721,6 +722,7 @@ func filterWindowFetchResults(ctx context.Context, cfg *config.Config, from, to,
 	filters := newFilterContext(cfg)
 	accepted := make([]model.Article, 0)
 	filtered := make([]model.Article, 0)
+	keepBackfillArticles := make(map[model.Article]struct{})
 	stats := newSourceStatsAccumulator(cfg, from, to)
 	for _, result := range results {
 		stats.countFetched(result)
@@ -737,7 +739,9 @@ func filterWindowFetchResults(ctx context.Context, cfg *config.Config, from, to,
 					candidate.Article.SourceRole = model.SourceRoleOriginal
 				}
 			}
-			if !articleWithinWindow(candidate.Article, windowFrom, to) {
+			inWindow := articleWithinWindow(candidate.Article, windowFrom, to)
+			if !inWindow && !(result.Source.Name == xVisibleSourceName && candidate.KeepBackfill &&
+				xKeepBackfillTime(candidate.Article.Published, from, to, cfg.XAccounts.KeepBackfillHours)) {
 				continue
 			}
 			stat := stats.statForArticle(candidate.Article, result.Source)
@@ -764,6 +768,9 @@ func filterWindowFetchResults(ctx context.Context, cfg *config.Config, from, to,
 				filtered = append(filtered, candidate.Article)
 				continue
 			}
+			if candidate.KeepBackfill {
+				keepBackfillArticles[candidate.Article] = struct{}{}
+			}
 			accepted = append(accepted, candidate.Article)
 		}
 	}
@@ -784,8 +791,11 @@ func filterWindowFetchResults(ctx context.Context, cfg *config.Config, from, to,
 	if err != nil {
 		return FetchResult{FilteredArticles: filtered, Failed: failed, SourceStats: stats.build(failed)}, err
 	}
-	for _, article := range outcome.Articles {
+	for index, article := range outcome.Articles {
 		stats.statForArticle(article, config.Source{}).AcceptedAfterDedup++
+		if _, keepBackfill := keepBackfillArticles[article]; keepBackfill {
+			outcome.Articles[index].Title = "[补采] " + article.Title
+		}
 	}
 	return FetchResult{Articles: outcome.Articles, FilteredArticles: filtered, Failed: failed, SourceStats: stats.build(failed)}, nil
 }

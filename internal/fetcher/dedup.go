@@ -127,7 +127,7 @@ func redditPostIdentity(u *url.URL) (subreddit, id string) {
 	return post[1], post[2]
 }
 
-// canonicalArticleURL joins Reddit post identities and known official article aliases. Other links
+// canonicalArticleURL joins X and Reddit post identities and known official article aliases. Other links
 // retain their original keys, including their query strings and fragments.
 func canonicalArticleURL(link string) string {
 	u, err := url.Parse(link)
@@ -137,6 +137,9 @@ func canonicalArticleURL(link string) string {
 
 	if _, id := redditPostIdentity(u); id != "" {
 		return "https://www.reddit.com/comments/" + id
+	}
+	if _, id := xStatusIdentity(u); id != "" {
+		return "https://x.com/i/status/" + id
 	}
 
 	var canonicalPath string

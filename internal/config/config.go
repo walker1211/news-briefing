@@ -246,6 +246,7 @@ type XAccountsConfig struct {
 	RefreshReconcileRaw    string           `yaml:"refresh_reconcile_interval"`
 	HeartbeatStaleAfterRaw string           `yaml:"refresh_heartbeat_stale_after"`
 	MaxPostsPerTarget      int              `yaml:"max_posts_per_target"`
+	KeepBackfillHours      int              `yaml:"keep_backfill_hours"`
 	OriginalOnly           bool             `yaml:"original_only"`
 	Category               string           `yaml:"category"`
 	Accounts               []XAccountConfig `yaml:"accounts"`
@@ -1271,6 +1272,9 @@ func validateWatchProxyProvider(provider WatchProxyProvider) error {
 func validateXAccounts(cfg XAccountsConfig) error {
 	if cfg.MaxPostsPerTarget < 1 {
 		return fmt.Errorf("validate x_accounts.max_posts_per_target: must be at least 1")
+	}
+	if cfg.KeepBackfillHours < 0 || cfg.KeepBackfillHours > 48 {
+		return fmt.Errorf("validate x_accounts.keep_backfill_hours: must be between 0 and 48")
 	}
 	if strings.TrimSpace(cfg.Category) == "" {
 		return fmt.Errorf("validate x_accounts.category: must not be empty")
