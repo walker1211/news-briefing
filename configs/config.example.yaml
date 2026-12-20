@@ -114,6 +114,9 @@ sources:
     url: https://www.aljazeera.com/xml/rss/all.xml
     type: rss
     category: 国际政治
+  # Optional: change either type to reddit_api to combine new and daily top.
+  # REDDIT_API_KEY_FILE points to a private key file. The URL stays the Arctic Shift fallback.
+  # Only a free account with at least five reads remaining is used.
   - name: Reddit Singularity
     url: https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=singularity
     type: arctic_shift
