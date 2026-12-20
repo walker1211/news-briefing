@@ -1632,6 +1632,17 @@ func TestValidateArcticShiftSourceSubreddit(t *testing.T) {
 	}
 }
 
+func TestRedditAPIConfig(t *testing.T) {
+	src := Source{Name: "Community", Type: SourceTypeRedditAPI, URL: "https://example.org/posts?subreddit=worldnews", Category: "news"}
+	if validateSource(0, src) != nil || defaultSourceRole(src.Type) != model.SourceRoleRadar {
+		t.Fatal("invalid reddit_api defaults")
+	}
+	src.URL += "&subreddit=other"
+	if validateSource(0, src) == nil {
+		t.Fatal("ambiguous community accepted")
+	}
+}
+
 func TestLoadParsesRSSHubAccessKeyEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

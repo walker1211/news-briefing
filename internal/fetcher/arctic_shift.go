@@ -74,6 +74,10 @@ func (c *Client) fetchArcticShift(ctx context.Context, source config.Source, key
 			return sourceFetchResult{}, fmt.Errorf("arctic shift incomplete window: %w", err)
 		}
 	}
+	return reader.result(ctx, source, keywords, started, "network")
+}
+
+func (reader *arcticWindowReader) result(ctx context.Context, source config.Source, keywords []string, started time.Time, status string) (sourceFetchResult, error) {
 	posts := make([]arcticPost, 0, len(reader.posts))
 	for _, post := range reader.posts {
 		posts = append(posts, post)
@@ -84,7 +88,7 @@ func (c *Client) fetchArcticShift(ctx context.Context, source config.Source, key
 		}
 		return posts[i].published.After(posts[j].published)
 	})
-	result := sourceFetchResult{Source: source, FetchedCount: len(posts), FetchDuration: time.Since(started), ResponseBytes: reader.bytes, CacheStatus: "network"}
+	result := sourceFetchResult{Source: source, FetchedCount: len(posts), FetchDuration: time.Since(started), ResponseBytes: reader.bytes, CacheStatus: status}
 	for _, post := range posts {
 		summary := post.item.Description
 		if len(summary) > 500 {

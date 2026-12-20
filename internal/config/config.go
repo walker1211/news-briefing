@@ -45,6 +45,7 @@ const (
 	SourceTypeHackerNews  = "hackernews"
 	SourceTypeReddit      = "reddit"
 	SourceTypeArcticShift = "arctic_shift"
+	SourceTypeRedditAPI   = "reddit_api"
 	SourceTypeDocsPage    = "docs_page"
 	SourceTypeRepoPage    = "repo_page"
 
@@ -450,6 +451,7 @@ var supportedSourceTypes = map[string]struct{}{
 	SourceTypeHackerNews:  {},
 	SourceTypeReddit:      {},
 	SourceTypeArcticShift: {},
+	SourceTypeRedditAPI:   {},
 	SourceTypeDocsPage:    {},
 	SourceTypeRepoPage:    {},
 }
@@ -1167,12 +1169,12 @@ func validateSourceAt(prefix string, source Source) error {
 	if err := validateHTTPURL(prefix+".url", source.URL); err != nil {
 		return err
 	}
-	if kind == SourceTypeArcticShift {
+	if kind == SourceTypeArcticShift || kind == SourceTypeRedditAPI {
 		parsedURL, _ := url.Parse(strings.TrimSpace(source.URL))
 		query, err := url.ParseQuery(parsedURL.RawQuery)
 		subreddits := query["subreddit"]
 		if err != nil || len(subreddits) != 1 || !subredditNamePattern.MatchString(subreddits[0]) {
-			return fmt.Errorf("validate %s.url: arctic_shift sources require one valid subreddit query parameter", prefix)
+			return fmt.Errorf("validate %s.url: %s sources require one valid subreddit query parameter", prefix, kind)
 		}
 	}
 	accessKeyEnv := strings.TrimSpace(source.RSSHubAccessKeyEnv)
@@ -1202,7 +1204,7 @@ func defaultSourceRole(sourceType string) string {
 	switch strings.TrimSpace(sourceType) {
 	case SourceTypeDocsPage, SourceTypeRepoPage:
 		return model.SourceRolePrimary
-	case SourceTypeHackerNews, SourceTypeReddit, SourceTypeArcticShift:
+	case SourceTypeHackerNews, SourceTypeReddit, SourceTypeArcticShift, SourceTypeRedditAPI:
 		return model.SourceRoleRadar
 	default:
 		return model.SourceRoleOriginal

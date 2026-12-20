@@ -149,6 +149,7 @@ type fetchAllSourcesDetailedFunc func(context.Context, *config.Config, time.Time
 
 type sourceFetchers struct {
 	arcticShift func(context.Context, config.Source, []string, time.Time, time.Time) (sourceFetchResult, error)
+	redditAPI   func(context.Context, config.Source, []string, time.Time, time.Time) (sourceFetchResult, error)
 	rss         sourceFetchFunc
 	hackernews  sourceFetchFunc
 	reddit      sourceFetchFunc
@@ -204,6 +205,9 @@ func fetchRepoPageSource(ctx context.Context, src config.Source, keywords []stri
 
 func defaultSourceFetchers() sourceFetchers {
 	return sourceFetchers{
+		redditAPI: func(ctx context.Context, src config.Source, keywords []string, from, to time.Time) (sourceFetchResult, error) {
+			return NewClient(HTTPClient()).fetchRedditAPI(ctx, src, keywords, from, to)
+		},
 		arcticShift: func(ctx context.Context, src config.Source, keywords []string, from, to time.Time) (sourceFetchResult, error) {
 			return NewClient(HTTPClient()).fetchArcticShift(ctx, src, keywords, from, to)
 		},
@@ -222,7 +226,7 @@ func serialSourceFetchers() sourceFetchers {
 }
 
 func shouldRateLimitAsReddit(src config.Source) bool {
-	return src.Type == config.SourceTypeReddit || src.Type == config.SourceTypeArcticShift || isRedditURL(src.URL)
+	return src.Type == config.SourceTypeReddit || src.Type == config.SourceTypeArcticShift || src.Type == config.SourceTypeRedditAPI || isRedditURL(src.URL)
 }
 
 // isRateLimited 检测是否为 429 限流响应
@@ -459,7 +463,7 @@ func (acc *sourceStatsAccumulator) sourceKind(sourceName string, fallback config
 	if sourceURL == "" {
 		sourceURL = acc.sourceURLs[sourceName]
 	}
-	if sourceType == config.SourceTypeArcticShift || (sourceType == config.SourceTypeRSS && isRedditURL(sourceURL)) {
+	if sourceType == config.SourceTypeArcticShift || sourceType == config.SourceTypeRedditAPI || (sourceType == config.SourceTypeRSS && isRedditURL(sourceURL)) {
 		return "reddit"
 	}
 	if sourceType != "" {
@@ -852,6 +856,7 @@ func (c *Client) serialSourceFetchers(sleep sleepFunc) sourceFetchers {
 func (c *Client) sourceFetchers() sourceFetchers {
 	return sourceFetchers{
 		arcticShift: c.fetchArcticShift,
+		redditAPI:   c.fetchRedditAPI,
 		rss:         c.FetchRSSContext,
 		hackernews:  c.FetchHackerNewsContext,
 		reddit:      c.FetchRedditContext,
@@ -903,6 +908,8 @@ func fetchAllSourcesDetailedWith(ctx context.Context, cfg *config.Config, since,
 		wg.Go(func() {
 			fetchRedditSource := func(ctx context.Context, src config.Source, keywords []string, since time.Time) (sourceFetchResult, error) {
 				switch src.Type {
+				case config.SourceTypeRedditAPI:
+					return fetchers.redditAPI(ctx, src, keywords, since, until)
 				case config.SourceTypeArcticShift:
 					return fetchers.arcticShift(ctx, src, keywords, since, until)
 				case config.SourceTypeReddit:
