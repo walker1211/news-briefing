@@ -71,7 +71,7 @@ func TestRedditAPISerialWindows(t *testing.T) {
 			if q.Get("sort") != "top" || q.Get("t") != "day" || q.Has("after") {
 				t.Fatal("expected daily top")
 			}
-			io.WriteString(w, `{"posts":[{"id":"b","created_utc":190,"title":"AI","text":"[deleted]","subreddit":"singularity"},{"id":"c","created_utc":180,"created":"1970-01-01T00:03:00Z","title":"AI","link_url":"https://example.org/paper","subreddit":"singularity"}]}`)
+			io.WriteString(w, `{"posts":[{"id":"b","created_utc":190,"title":"AI","text":"[deleted]","subreddit":"singularity"},{"id":"c","created_utc":180.387,"created":"1970-01-01T00:03:00.387Z","title":"AI","link_url":"https://example.org/paper","subreddit":"singularity"}]}`)
 		default:
 			t.Fatal("extra request")
 		}
@@ -82,7 +82,7 @@ func TestRedditAPISerialWindows(t *testing.T) {
 		t.Fatalf("dispatch: %v %v %d", err, failed, calls)
 	}
 	row := rows[0]
-	if row.FetchedCount != 3 || row.CacheStatus != "reddit_api" || !row.Candidates[0].RemovedByArchive || row.Candidates[2].Article.Published.Unix() != 170 || !strings.Contains(row.Candidates[1].Article.Summary, "example.org/paper") {
+	if row.FetchedCount != 3 || row.CacheStatus != "reddit_api" || !row.Candidates[0].RemovedByArchive || row.Candidates[1].Article.Published.UnixMilli() != 180387 || row.Candidates[2].Article.Published.Unix() != 170 || !strings.Contains(row.Candidates[1].Article.Summary, "example.org/paper") {
 		t.Fatalf("unexpected window: %+v", row)
 	}
 }
@@ -241,5 +241,27 @@ func TestRedditAPIPartialArchiveRetainsRemoval(t *testing.T) {
 	result, err := c.fetchRedditAPI(context.Background(), apiSource(), nil, time.Unix(150, 0), time.Unix(200, 0))
 	if err != nil || pages != 2 || result.FetchedCount != 25 || !result.Candidates[0].RemovedByArchive || result.CacheStatus != "reddit_api_partial" {
 		t.Fatalf("pages %d, status %s err %v", pages, result.CacheStatus, err)
+	}
+}
+
+func TestRedditAPIMillisecondWindow(t *testing.T) {
+	c := fixtureAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/account/me" {
+			io.WriteString(w, freeAccount)
+			return
+		}
+		if r.URL.Path != "/api/reddit/posts" {
+			t.Fatal("unexpected fallback")
+		}
+		io.WriteString(w, `{"posts":[
+			{"id":"end","created_utc":1797767171.388,"title":"end","subreddit":"singularity"},
+			{"id":"start","created_utc":1797767171.387,"created":"2026-12-20T11:46:11.387Z","title":"start","subreddit":"singularity"},
+			{"id":"before","created_utc":1797767171.386,"title":"before","subreddit":"singularity"}
+		]}`)
+	})
+	from := time.UnixMilli(1797767171387)
+	row, err := c.fetchRedditAPI(context.Background(), apiSource(), nil, from, from.Add(time.Millisecond))
+	if err != nil || row.CacheStatus != "reddit_api" || len(row.Candidates) != 1 || !row.Candidates[0].Article.Published.Equal(from) {
+		t.Fatalf("millisecond window: %v, %d candidates", err, len(row.Candidates))
 	}
 }
