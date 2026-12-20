@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -44,14 +45,14 @@ func (a redditAccount) freeOnly() bool {
 
 type redditAPIPage struct {
 	Posts []struct {
-		ID        string `json:"id"`
-		Community string `json:"subreddit"`
-		Title     string `json:"title"`
-		Text      string `json:"text"`
-		External  string `json:"link_url"`
-		Published int64  `json:"created_utc"`
-		ISO       string `json:"created"`
-		Pinned    bool   `json:"stickied"`
+		ID        string  `json:"id"`
+		Community string  `json:"subreddit"`
+		Title     string  `json:"title"`
+		Text      string  `json:"text"`
+		External  string  `json:"link_url"`
+		Published float64 `json:"created_utc"`
+		ISO       string  `json:"created"`
+		Pinned    bool    `json:"stickied"`
 	} `json:"posts"`
 	After  string `json:"after"`
 	Status string `json:"listing_status"`
@@ -89,7 +90,7 @@ func (r *redditReader) get(ctx context.Context, path string, dest any) error {
 	return nil
 }
 
-func (r *redditReader) page(ctx context.Context, order, cursor string, low, high int64) (string, bool, error) {
+func (r *redditReader) page(ctx context.Context, order, cursor string, low, high time.Time) (string, bool, error) {
 	q := url.Values{"subreddit": {r.subreddit}, "limit": {"100"}, "sort": {order}}
 	if cursor != "" {
 		q.Set("after", cursor)
@@ -105,29 +106,30 @@ func (r *redditReader) page(ctx context.Context, order, cursor string, low, high
 		return "", false, errors.New("reddit_api_empty")
 	}
 	reached := false
-	var previous int64
+	var previous time.Time
 	pending := make(map[string]arcticPost)
 	for _, p := range page.Posts {
-		if !redditAPIID.MatchString(p.ID) || !strings.EqualFold(p.Community, r.subreddit) || strings.TrimSpace(p.Title) == "" || p.Published <= 0 {
+		if !redditAPIID.MatchString(p.ID) || !strings.EqualFold(p.Community, r.subreddit) || strings.TrimSpace(p.Title) == "" || p.Published <= 0 || p.Published >= 253402300800 {
 			return "", false, errors.New("reddit_api_post")
 		}
-		published := time.Unix(p.Published, 0).UTC()
+		// RedditAPI returns fractional Unix seconds and an ISO timestamp in milliseconds.
+		published := time.UnixMilli(int64(math.Round(p.Published * 1000))).UTC()
 		if p.ISO != "" {
 			stamp, err := time.Parse(time.RFC3339Nano, p.ISO)
-			if err != nil || stamp.Unix() != p.Published {
+			if err != nil || !stamp.Equal(published) {
 				return "", false, errors.New("reddit_api_time")
 			}
 		}
 		if order == "new" && !p.Pinned {
-			if previous != 0 && p.Published > previous {
+			if !previous.IsZero() && published.After(previous) {
 				return "", false, errors.New("reddit_api_order")
 			}
-			previous = p.Published
-			if p.Published < low {
+			previous = published
+			if published.Before(low) {
 				reached = true
 			}
 		}
-		if p.Published < low || p.Published >= high {
+		if published.Before(low) || !published.Before(high) {
 			continue
 		}
 		body := strings.TrimSpace(p.Text)
@@ -137,7 +139,7 @@ func (r *redditReader) page(ctx context.Context, order, cursor string, low, high
 			old, ok = r.posts[p.ID]
 		}
 		if ok {
-			if old.published.Unix() != p.Published {
+			if !old.published.Equal(published) {
 				return "", false, errors.New("reddit_api_conflict")
 			}
 			if !removed {
@@ -161,7 +163,7 @@ func (r *redditReader) page(ctx context.Context, order, cursor string, low, high
 	return page.After, reached, nil
 }
 
-func (r *redditReader) primary(ctx context.Context, low, high int64) error {
+func (r *redditReader) primary(ctx context.Context, low, high time.Time) error {
 	// Use the same private key file for all scheduled and manual runs.
 	key, err := os.Open(os.Getenv("REDDIT_API_KEY_FILE"))
 	if err != nil {
@@ -225,7 +227,7 @@ func (c *Client) fetchRedditAPI(ctx context.Context, source config.Source, keywo
 	defer cancel()
 	r := redditReader{arcticWindowReader: &arcticWindowReader{client: c, subreddit: endpoint.Query().Get("subreddit"), posts: make(map[string]arcticPost)}}
 	primary, stop := context.WithTimeout(ctx, 120*time.Second)
-	err = r.primary(primary, arcticCeilSecond(from), arcticCeilSecond(to))
+	err = r.primary(primary, from, to)
 	stop()
 	if parent.Err() != nil {
 		return sourceFetchResult{}, parent.Err()
