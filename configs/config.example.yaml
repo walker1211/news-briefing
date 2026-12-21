@@ -572,6 +572,10 @@ fetch:
   retry_backoff_factor: 3
   retry_max_wait_time: 2s
   retry_jitter: 200ms
+  # Only between consecutive reddit_api sources after a complete API read.
+  reddit_api_delay_min: 2s
+  reddit_api_delay_max: 5s
+  # Retain the longer interval after an archive fallback, failure or partial read.
   reddit_source_delay_min: 60s
   reddit_source_delay_max: 70s
   reddit_rate_limit_wait_max: 120s

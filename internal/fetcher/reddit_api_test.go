@@ -265,3 +265,69 @@ func TestRedditAPIMillisecondWindow(t *testing.T) {
 		t.Fatalf("millisecond window: %v, %d candidates", err, len(row.Candidates))
 	}
 }
+
+func TestRedditAPICommunityDelay(t *testing.T) {
+	const api = config.SourceTypeRedditAPI
+	for _, tc := range []struct {
+		name, first, next, status string
+		retry, want               time.Duration
+	}{
+		{"success", api, api, "reddit_api", 0, 3 * time.Second},
+		{"archive", api, api, "arctic_fallback", 0, time.Minute},
+		{"partial", api, api, "reddit_api_partial", 0, time.Minute},
+		{"mixed", api, config.SourceTypeArcticShift, "reddit_api", 0, time.Minute},
+		{"after_archive", config.SourceTypeArcticShift, api, "network", 0, time.Minute},
+		{"short_retry", api, api, "arctic_fallback", 5 * time.Second, time.Minute},
+		{"long_retry", api, api, "arctic_fallback", 80 * time.Second, 82 * time.Second},
+		{"failure", api, api, "", 80 * time.Second, 82 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var waited []time.Duration
+			var order []string
+			var failures []FailedSource
+			sources := []config.Source{{Name: "a", Type: tc.first}, {Name: "b", Type: tc.next}}
+			delays := redditSourceDelayOptionsFromConfig(&config.Config{Fetch: config.FetchConfig{RedditSourceDelayMin: time.Minute, RedditSourceDelayMax: time.Minute, RedditAPIDelayMin: 3 * time.Second, RedditAPIDelayMax: 3 * time.Second}})
+			delays.jitter = func() time.Duration { return 2 * time.Second }
+			fetchRedditSourcesSeriallyWith(context.Background(), sources, nil, time.Time{}, func(_ context.Context, src config.Source, _ []string, _ time.Time) (sourceFetchResult, error) {
+				order = append(order, src.Name)
+				res := sourceFetchResult{Source: src, CacheStatus: tc.status, RedditRateLimitWait: tc.retry}
+				if tc.status == "" && src.Name == "a" {
+					return res, context.DeadlineExceeded
+				}
+				return res, nil
+			}, func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }, delays, func(f FailedSource) { failures = append(failures, f) }, func(sourceFetchResult) {})
+			if len(waited) != 1 || waited[0] != tc.want || strings.Join(order, "") != "ab" || (len(failures) > 0) != (tc.status == "") {
+				t.Fatalf("delays=%v order=%v failures=%d", waited, order, len(failures))
+			}
+		})
+	}
+}
+
+func TestRedditAPIRetryAfterSurvivesFallback(t *testing.T) {
+	for _, phase := range []string{"quota", "new", "top"} {
+		t.Run(phase, func(t *testing.T) {
+			var limited int
+			c := fixtureAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/posts" {
+					arcticTestRSS(w, []arcticTestPost{{"a", 180}})
+					return
+				}
+				if r.URL.Path == "/account/me" && phase != "quota" {
+					io.WriteString(w, freeAccount)
+					return
+				}
+				if r.URL.Query().Get("sort") == "new" && phase == "top" {
+					io.WriteString(w, `{"posts":[{"id":"a","title":"news","created_utc":180,"subreddit":"singularity"}],"listing_status":"complete"}`)
+					return
+				}
+				limited++
+				w.Header().Set("Retry-After", "88")
+				w.WriteHeader(http.StatusTooManyRequests)
+			})
+			row, err := c.fetchRedditAPI(context.Background(), apiSource(), nil, time.Unix(170, 0), time.Unix(200, 0))
+			if err != nil || row.CacheStatus != "arctic_fallback" || row.RedditRateLimitWait != 88*time.Second || limited != 1 {
+				t.Fatalf("fallback %s retry %v calls %d err %v", row.CacheStatus, row.RedditRateLimitWait, limited, err)
+			}
+		})
+	}
+}

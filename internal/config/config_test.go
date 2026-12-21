@@ -2635,3 +2635,20 @@ func TestProjectConfigIncludesDiscoveryEnhancementAIKeywords(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchRedditAPIDelayBounds(t *testing.T) {
+	for _, tc := range []struct {
+		low, high string
+		valid     bool
+	}{
+		{"", "", true}, {"3s", "3s", true}, {"1s", "4s", false}, {"bad", "3s", false}, {"3s", "bad", false}, {"5s", "4s", false},
+	} {
+		f := FetchConfig{RedditAPIDelayMinRaw: tc.low, RedditAPIDelayMaxRaw: tc.high}
+		if err := applyFetchDefaults(&f); (err == nil) != tc.valid {
+			t.Errorf("bounds %q %q: %v", tc.low, tc.high, err)
+		}
+		if tc.low == "" && (f.RedditAPIDelayMin != 2*time.Second || f.RedditAPIDelayMax != 5*time.Second) {
+			t.Fatal("unexpected API defaults")
+		}
+	}
+}
