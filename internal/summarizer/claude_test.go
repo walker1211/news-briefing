@@ -842,10 +842,14 @@ rm -f "$input"
 	runner := NewRunner("codex", []string{"exec"}, false, "", "")
 	runner.failureLogPath = ""
 	runner.SetSummaryOptions(true, 2)
-	ctx := WithBriefingCategorySummaryCache(context.Background())
+	var stages []BriefingStageTiming
+	ctx := WithBriefingTimings(WithBriefingCategorySummaryCache(context.Background()), &stages)
 
 	if _, _, err := runner.SummarizeBriefingContext(ctx, primaryArticles, []string{"AI/科技", "新闻财经"}, time.UTC); err == nil {
 		t.Fatal("primary SummarizeBriefingContext() error = nil, want AI category failure")
+	}
+	if len(stages) != 2 || stages[0].Category != "AI/科技" || stages[0].Status != "failed" || stages[1].Status != "succeeded" {
+		t.Fatalf("primary timings: %+v", stages)
 	}
 	summary, _, err := runner.SummarizeBriefingContext(ctx, fallbackArticles, []string{"AI/科技", "新闻财经"}, time.UTC)
 	if err != nil {
@@ -868,6 +872,9 @@ rm -f "$input"
 	}
 	if got := summary.Stories[1].SourceArticleIDs; !reflect.DeepEqual(got, []int{2}) {
 		t.Fatalf("reused finance source ids = %#v, want remapped [2]", got)
+	}
+	if len(stages) != 3 || stages[0].Status != "succeeded" || stages[1].Status != "cached" || stages[2].Stage != "synthesis" {
+		t.Fatalf("fallback timings: %+v", stages)
 	}
 }
 
@@ -926,7 +933,9 @@ rm -f "$input"
 	runner.SetModelOptions("category-model", "medium", "translation-model", "high")
 	runner.SetSummaryOptions(true, 2)
 	runner.SetSummaryEditorOptions(true, "editor-model", "high", 1, 2, 2)
-	summary, _, err := runner.SummarizeBriefingContext(context.Background(), articles, []string{"AI/科技", "新闻财经"}, time.UTC)
+	var stages []BriefingStageTiming
+	ctx := WithBriefingTimings(context.Background(), &stages)
+	summary, _, err := runner.SummarizeBriefingContext(ctx, articles, []string{"AI/科技", "新闻财经"}, time.UTC)
 	if err != nil {
 		t.Fatalf("SummarizeBriefingContext() error = %v", err)
 	}
@@ -939,6 +948,21 @@ rm -f "$input"
 	if len(summary.OverviewGroups) != 2 || summary.OverviewGroups[0].Category != "AI/科技" {
 		t.Fatalf("overview groups = %#v", summary.OverviewGroups)
 	}
+	if len(stages) != 3 || stages[0].Category != "AI/科技" || stages[1].Category != "新闻财经" || stages[2].Stage != "final_editor" || stages[2].Category != "" {
+		t.Fatalf("timings: %+v", stages)
+	}
+	for _, st := range stages {
+		if st.ElapsedMS < 0 || st.Status != "succeeded" {
+			t.Fatalf("timing: %+v", st)
+		}
+	}
+	if err := os.WriteFile(editorOutput, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runner.SummarizeBriefingContext(ctx, articles, []string{"AI/科技", "新闻财经"}, time.UTC); err == nil || len(stages) != 3 || stages[2].Status != "failed" {
+		t.Fatalf("failed editor: %+v", stages)
+	}
+
 }
 
 func TestNormalizedEditorialOverviewRepairsEmptyAndMissingGroupsFromSelectedStories(t *testing.T) {

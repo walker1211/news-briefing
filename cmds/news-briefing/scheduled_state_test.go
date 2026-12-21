@@ -55,16 +55,22 @@ func TestScheduledReporterPersistsAIFailureAndRecoveryMetadata(t *testing.T) {
 		t.Fatalf("acquireScheduledRunWindow() = %q, %v, %v", leaseID, acquired, err)
 	}
 	reporter := &scheduledRunReporter{app: app, leaseID: leaseID, window: window}
+	const failedStages = `[{"stage":"final_editor","elapsed_ms":1500,"status":"failed"}]`
+	reporter.recordAIStages("primary", failedStages)
 	reporter.updateAIFailure(
 		aiBriefingAttempt{name: "primary", articles: []model.Article{{Category: "AI/科技"}}},
 		aiFailureDiagnostic{Stage: "final_editor", Code: "overview_invalid", Categories: []string{"AI/科技"}},
 		37*time.Second,
 	)
 	reporter.updateAIStage(aiBriefingAttempt{name: "reduced", fallback: true}, "ai_summary", 0)
+	const retryStages = `[{"stage":"category_summary","category":"AI/科技","elapsed_ms":0,"status":"cached"}]`
+	reporter.recordAIStages("reduced", retryStages)
 	reporter.updateAISuccess(aiBriefingAttempt{name: "reduced", fallback: true}, 21*time.Second)
 
 	record := mustScheduledWindowState(t, app, window)
 	want := map[string]string{
+		"ai_primary_stages":            failedStages,
+		"ai_reduced_stages":            retryStages,
 		"ai_primary_status":            "failed",
 		"ai_primary_error_stage":       "final_editor",
 		"ai_primary_error_code":        "overview_invalid",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -1404,8 +1405,15 @@ func (app *app) runAISummaryAttempt(ctx context.Context, attempt aiBriefingAttem
 
 	started := time.Now()
 	logutil.Printf("AI summary attempt %q started: articles=%d categories=%s", attempt.name, len(attempt.articles), articleCategoryCountsString(attempt.articles))
+	var stages []summarizer.BriefingStageTiming
+	attemptCtx = summarizer.WithBriefingTimings(attemptCtx, &stages)
 	structuredSummary, summary, err := app.summarizeBriefing(attemptCtx, attempt.articles, categoryOrder, loc)
 	duration := time.Since(started).Round(time.Second)
+	if len(stages) > 0 {
+		encoded, _ := json.Marshal(stages)
+		logutil.Printf("AI summary attempt %q stages=%s", attempt.name, encoded)
+		reporter.recordAIStages(attempt.name, string(encoded))
+	}
 	if err != nil {
 		diagnostic := classifyAIFailure(err)
 		reporter.updateAIFailure(attempt, diagnostic, duration)
