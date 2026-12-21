@@ -102,6 +102,20 @@ func (r *scheduledRunReporter) updateAIStage(attempt aiBriefingAttempt, stage st
 	r.updateFields(stage, fields)
 }
 
+// The success/failure update immediately following this call persists the
+// timings together with the attempt outcome, without a separate state write.
+func (r *scheduledRunReporter) recordAIStages(attempt, stages string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fields == nil {
+		r.fields = make(map[string]string)
+	}
+	r.fields["ai_"+aiAttemptFieldName(attempt)+"_stages"] = stages
+}
+
 func (r *scheduledRunReporter) updateAIFailure(attempt aiBriefingAttempt, diagnostic aiFailureDiagnostic, elapsed time.Duration) {
 	if r == nil {
 		return

@@ -883,7 +883,12 @@ func (r *Runner) SummarizeBriefingContext(ctx context.Context, articles []model.
 	if r.summaryParallelByCategory && r.summaryMaxConcurrency > 1 && len(populatedCategories(articles, categoryOrder)) > 1 {
 		return r.summarizeBriefingParallelContext(ctx, articles, categoryOrder, loc)
 	}
-	return r.summarizeBriefingSingleContext(ctx, articles, categoryOrder, loc)
+	started := time.Now()
+	summary, markdown, err := r.summarizeBriefingSingleContext(ctx, articles, categoryOrder, loc)
+	if dest, _ := ctx.Value(timingSinkKey{}).(*[]BriefingStageTiming); dest != nil {
+		*dest = []BriefingStageTiming{stageTiming("single_summary", "", started, err)}
+	}
+	return summary, markdown, err
 }
 
 func (r *Runner) summarizeBriefingSingleContext(ctx context.Context, articles []model.Article, categoryOrder []string, loc *time.Location) (model.BriefingSummary, string, error) {
@@ -910,6 +915,31 @@ func (r *Runner) summarizeBriefingSingleContext(ctx context.Context, articles []
 	structured = remapBriefingSummarySourceArticleIDs(structured, promptToOriginal)
 	r.applyXHSPreselection(&structured, structured.Stories, articles)
 	return structured, output.StructuredBriefingMarkdown(structured, categoryOrder), nil
+}
+
+// BriefingStageTiming contains only stage metadata. ElapsedMS excludes time
+// queued for a category worker and includes CLI retries and validation.
+type BriefingStageTiming struct {
+	Stage     string `json:"stage"`
+	Category  string `json:"category,omitempty"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	Status    string `json:"status"`
+}
+
+type timingSinkKey struct{}
+
+// WithBriefingTimings attaches a fresh destination for one synchronous summary
+// attempt. Workers write separate slots and the caller reads only after return.
+func WithBriefingTimings(ctx context.Context, dest *[]BriefingStageTiming) context.Context {
+	return context.WithValue(ctx, timingSinkKey{}, dest)
+}
+
+func stageTiming(stage, category string, started time.Time, err error) BriefingStageTiming {
+	t := BriefingStageTiming{Stage: stage, Category: category, ElapsedMS: time.Since(started).Milliseconds(), Status: "succeeded"}
+	if err != nil {
+		t.Status = "failed"
+	}
+	return t
 }
 
 type categorySummaryResult struct {
@@ -1081,6 +1111,10 @@ const maxEditorialOverviewItems = 6
 func (r *Runner) summarizeBriefingParallelContext(ctx context.Context, articles []model.Article, categoryOrder []string, loc *time.Location) (model.BriefingSummary, string, error) {
 	categories := populatedCategories(articles, categoryOrder)
 	results := make([]categorySummaryResult, len(categories))
+	timings := make([]BriefingStageTiming, len(categories), len(categories)+1)
+	if dest, _ := ctx.Value(timingSinkKey{}).(*[]BriefingStageTiming); dest != nil {
+		defer func() { *dest = timings }()
+	}
 
 	maxConcurrency := r.summaryMaxConcurrency
 	if maxConcurrency > len(categories) {
@@ -1095,10 +1129,17 @@ func (r *Runner) summarizeBriefingParallelContext(ctx context.Context, articles 
 			case semaphore <- struct{}{}:
 				defer func() { <-semaphore }()
 			case <-ctx.Done():
+				timings[index] = BriefingStageTiming{Stage: "category_summary", Category: category, Status: "cancelled"}
 				results[index].err = ctx.Err()
 				return
 			}
-			summary, err := r.summarizeCategoryContext(ctx, articles, category, loc)
+			started := time.Now()
+			var reused bool
+			summary, err := r.summarizeCategoryContext(ctx, articles, category, loc, &reused)
+			timings[index] = stageTiming("category_summary", category, started, err)
+			if reused {
+				timings[index].Status = "cached"
+			}
 			results[index] = categorySummaryResult{summary: summary, err: err}
 		})
 	}
@@ -1124,14 +1165,17 @@ func (r *Runner) summarizeBriefingParallelContext(ctx context.Context, articles 
 	}
 	xhsCandidates := append([]model.BriefingStory(nil), combined.Stories...)
 
+	started := time.Now()
 	if r.summaryEditorEnabled {
 		edited, err := r.editBriefingContext(ctx, combined, categories)
+		timings = append(timings, stageTiming("final_editor", "", started, err))
 		if err != nil {
 			return model.BriefingSummary{}, "", err
 		}
 		combined = edited
 	} else {
 		synthesis, err := r.synthesizeBriefingContext(ctx, combined)
+		timings = append(timings, stageTiming("synthesis", "", started, err))
 		if err != nil {
 			return model.BriefingSummary{}, "", err
 		}
@@ -1343,7 +1387,7 @@ func populatedCategories(articles []model.Article, categoryOrder []string) []str
 	return categories
 }
 
-func (r *Runner) summarizeCategoryContext(ctx context.Context, articles []model.Article, category string, loc *time.Location) (model.BriefingSummary, error) {
+func (r *Runner) summarizeCategoryContext(ctx context.Context, articles []model.Article, category string, loc *time.Location, reused *bool) (model.BriefingSummary, error) {
 	categoryArticles := make([]model.Article, 0)
 	originalIndexes := make([]int, 0)
 	for index, article := range articles {
@@ -1361,6 +1405,7 @@ func (r *Runner) summarizeCategoryContext(ctx context.Context, articles []model.
 	prompt := categoryBriefingPrompt + "\n\n---\n当前分类：" + category + "\n\n以下是新闻条目：\n\n" + input
 	cache := briefingCategoryCacheFromContext(ctx)
 	if structured, ok := cache.get(prompt); ok {
+		*reused = true
 		logutil.Printf("AI category summary reused: category=%s", category)
 		return remapBriefingSummarySourceArticleIDs(structured, originalIndexes), nil
 	}

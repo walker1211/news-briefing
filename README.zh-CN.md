@@ -399,6 +399,10 @@ schedule_prefetch_wait_timeout: 2m
 
 服务实际观察到 08:00 / 18:00 触发时，会把该窗口登记到唯一的长期状态文件 `output/state/briefing-scheduler.json`。只有处于 `pending`、`waiting_x` 或 `running` 的已登记窗口才有 watcher；默认每 1 分钟检查一次，进入 `done` / `failed` 后立即停止。若同窗口的 X 状态仍为 `running` 且 heartbeat 新鲜，窗口切到 `waiting_x`；X 进入终态或 heartbeat 超过 3 分钟未更新时，watcher 接管执行。简报自身也每分钟更新 heartbeat，超过 3 分钟可由重启后的 watcher 接管。cron、X 回调和 watcher 通过短期文件锁原子竞争同一窗口的 lease，所以同一窗口只会有一个有效执行者；旧 lease 不能覆盖接管后的状态。邮件成功时间也保存在同一记录中，接管时不会重复发送已经确认成功的邮件。短期 `.lock` 和原子写临时文件只在更新状态时存在，不是长期 marker。
 
+调度记录中的 `ai_primary_stages`、`ai_reduced_stages` 等字段为 JSON 数组字符串。每个阶段记录 `stage`、分类名（如适用）、`status` 和 `elapsed_ms`。分类耗时从取得并发名额开始，包含重试和校验，复用历史分类结果时标为 `cached`。分类并行执行，总耗时以该轮实际用时为准。终审在分类完成后单独计时。
+
+Reddit 各来源串行抓取。前一个 RedditAPI 来源完整成功、下一个来源也为 `reddit_api` 时，使用 `fetch.reddit_api_delay_min` 到 `fetch.reddit_api_delay_max` 的随机间隔，默认 2～5 秒。归档回退、部分结果、失败和混合来源沿用原来源间隔。HTTP 429 要求更长等待时优先遵守，超过 `fetch.reddit_rate_limit_wait_max` 则停止本轮后续 Reddit 抓取。
+
 AI attempt 失败时，调度状态会持久化白名单字段，例如 `ai_primary_error_stage=final_editor`、`ai_primary_error_code=overview_invalid`、受影响分类和耗时；fallback 成功后同时记录 `ai_recovered=true` 与恢复层级。状态和告警都不保存 Prompt、文章正文、完整 stderr、堆栈、token 或连接信息。
 
 AI CLI 遇到 HTTP 429 时会保留已成功分类，仅对失败调用做有限重试。同一 runner 的限流重试串行等待，等待下限依次为 30、60、120 秒，之后保持 120 秒；更长的配置延迟和可见的 `Retry-After` 优先，取消和超时预算仍生效。重试次数沿用 `ai.retry.delays`。限流重试耗尽时报告 `rate_limited`，明确的额度耗尽报告 `quota_exhausted`；两者都不会继续缩减文章输入触发整轮 fallback。
