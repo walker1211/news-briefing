@@ -60,7 +60,8 @@ type redditAPIPage struct {
 
 type redditReader struct {
 	*arcticWindowReader
-	key string
+	key        string
+	retryAfter time.Duration
 }
 
 func (r *redditReader) get(ctx context.Context, path string, dest any) error {
@@ -79,6 +80,12 @@ func (r *redditReader) get(ctx context.Context, path string, dest any) error {
 		return errors.New("reddit_api_transport")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests {
+		r.retryAfter = redditRateLimitWaitFromHeader(res.Header)
+		if deadline, err := http.ParseTime(res.Header.Get("Retry-After")); err == nil {
+			r.retryAfter = max(r.retryAfter, time.Until(deadline))
+		}
+	}
 	if res.StatusCode != http.StatusOK {
 		return errors.New("reddit_api_http")
 	}
@@ -216,7 +223,7 @@ func (r *redditReader) primary(ctx context.Context, low, high time.Time) error {
 	return nil
 }
 
-func (c *Client) fetchRedditAPI(ctx context.Context, source config.Source, keywords []string, from, to time.Time) (sourceFetchResult, error) {
+func (c *Client) fetchRedditAPI(ctx context.Context, source config.Source, keywords []string, from, to time.Time) (result sourceFetchResult, fetchErr error) {
 	started := time.Now()
 	endpoint, err := url.Parse(source.URL)
 	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || len(endpoint.Query()["subreddit"]) != 1 || !arcticSubredditPattern.MatchString(endpoint.Query().Get("subreddit")) || from.IsZero() || !from.Before(to) {
@@ -226,6 +233,8 @@ func (c *Client) fetchRedditAPI(ctx context.Context, source config.Source, keywo
 	ctx, cancel := context.WithTimeout(ctx, arcticSourceTimeout)
 	defer cancel()
 	r := redditReader{arcticWindowReader: &arcticWindowReader{client: c, subreddit: endpoint.Query().Get("subreddit"), posts: make(map[string]arcticPost)}}
+	// Preserve upstream backoff even when the archive returns no usable posts.
+	defer func() { result.RedditRateLimitWait = r.retryAfter }()
 	primary, stop := context.WithTimeout(ctx, 120*time.Second)
 	err = r.primary(primary, from, to)
 	stop()

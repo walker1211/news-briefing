@@ -63,6 +63,8 @@ const (
 	DefaultSourceHealthAlertAfter         = 1
 	DefaultFetchRedditSourceDelayMin      = 2 * time.Second
 	DefaultFetchRedditSourceDelayMax      = 4 * time.Second
+	DefaultFetchRedditAPIDelayMin         = 2 * time.Second
+	DefaultFetchRedditAPIDelayMax         = 5 * time.Second
 	DefaultFetchRedditRateLimitWaitMax    = 120 * time.Second
 	DefaultWatchBrowseboxCommand          = "browsebox"
 	DefaultWatchBrowseboxNodesConcurrency = 12
@@ -174,6 +176,8 @@ type FetchConfig struct {
 	RetryJitterRaw            string        `yaml:"retry_jitter"`
 	RedditSourceDelayMinRaw   string        `yaml:"reddit_source_delay_min"`
 	RedditSourceDelayMaxRaw   string        `yaml:"reddit_source_delay_max"`
+	RedditAPIDelayMinRaw      string        `yaml:"reddit_api_delay_min"`
+	RedditAPIDelayMaxRaw      string        `yaml:"reddit_api_delay_max"`
 	RedditRateLimitWaitMaxRaw string        `yaml:"reddit_rate_limit_wait_max"`
 	Timeout                   time.Duration `yaml:"-"`
 	RetryTimes                int           `yaml:"-"`
@@ -183,6 +187,8 @@ type FetchConfig struct {
 	RetryJitter               time.Duration `yaml:"-"`
 	RedditSourceDelayMin      time.Duration `yaml:"-"`
 	RedditSourceDelayMax      time.Duration `yaml:"-"`
+	RedditAPIDelayMin         time.Duration `yaml:"-"`
+	RedditAPIDelayMax         time.Duration `yaml:"-"`
 	RedditRateLimitWaitMax    time.Duration `yaml:"-"`
 }
 
@@ -580,6 +586,12 @@ func applyFetchDefaults(fetch *FetchConfig) error {
 	if strings.TrimSpace(fetch.RedditSourceDelayMaxRaw) == "" {
 		fetch.RedditSourceDelayMaxRaw = DefaultFetchRedditSourceDelayMax.String()
 	}
+	if strings.TrimSpace(fetch.RedditAPIDelayMinRaw) == "" {
+		fetch.RedditAPIDelayMinRaw = DefaultFetchRedditAPIDelayMin.String()
+	}
+	if strings.TrimSpace(fetch.RedditAPIDelayMaxRaw) == "" {
+		fetch.RedditAPIDelayMaxRaw = DefaultFetchRedditAPIDelayMax.String()
+	}
 	if strings.TrimSpace(fetch.RedditRateLimitWaitMaxRaw) == "" {
 		fetch.RedditRateLimitWaitMaxRaw = DefaultFetchRedditRateLimitWaitMax.String()
 	}
@@ -633,6 +645,14 @@ func applyFetchDefaults(fetch *FetchConfig) error {
 	if redditDelayMax < redditDelayMin {
 		return fmt.Errorf("validate fetch.reddit_source_delay_max: must be greater than or equal to reddit_source_delay_min")
 	}
+	apiMin, err := time.ParseDuration(strings.TrimSpace(fetch.RedditAPIDelayMinRaw))
+	if err != nil || apiMin < 2*time.Second {
+		return fmt.Errorf("validate fetch.reddit_api_delay_min: must be a duration of at least 2s")
+	}
+	apiMax, err := time.ParseDuration(strings.TrimSpace(fetch.RedditAPIDelayMaxRaw))
+	if err != nil || apiMax < apiMin {
+		return fmt.Errorf("validate fetch.reddit_api_delay_max: must be a duration >= reddit_api_delay_min")
+	}
 	redditRateLimitWaitMax, err := time.ParseDuration(strings.TrimSpace(fetch.RedditRateLimitWaitMaxRaw))
 	if err != nil {
 		return fmt.Errorf("parse fetch.reddit_rate_limit_wait_max: %w", err)
@@ -652,6 +672,8 @@ func applyFetchDefaults(fetch *FetchConfig) error {
 	fetch.RetryJitter = retryJitter
 	fetch.RedditSourceDelayMin = redditDelayMin
 	fetch.RedditSourceDelayMax = redditDelayMax
+	fetch.RedditAPIDelayMin = apiMin
+	fetch.RedditAPIDelayMax = apiMax
 	fetch.RedditRateLimitWaitMax = redditRateLimitWaitMax
 	return nil
 }

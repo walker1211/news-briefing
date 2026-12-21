@@ -34,6 +34,7 @@ type delayFunc func() time.Duration
 
 type redditSourceDelayOptions struct {
 	fallback delayFunc
+	api      delayFunc
 	jitter   delayFunc
 	maxWait  time.Duration
 }
@@ -63,7 +64,12 @@ func redditSourceDelayOptionsFromConfig(cfg *config.Config) redditSourceDelayOpt
 	if cfg != nil && cfg.Fetch.RedditRateLimitWaitMax > 0 {
 		maxWait = cfg.Fetch.RedditRateLimitWaitMax
 	}
+	apiMin, apiMax := config.DefaultFetchRedditAPIDelayMin, config.DefaultFetchRedditAPIDelayMax
+	if cfg != nil && cfg.Fetch.RedditAPIDelayMin >= 2*time.Second && cfg.Fetch.RedditAPIDelayMax >= cfg.Fetch.RedditAPIDelayMin {
+		apiMin, apiMax = cfg.Fetch.RedditAPIDelayMin, cfg.Fetch.RedditAPIDelayMax
+	}
 	return redditSourceDelayOptions{
+		api:      func() time.Duration { return randomDuration(apiMin, apiMax) },
 		fallback: redditSourceDelayFromConfig(cfg),
 		jitter:   randomRedditDelay,
 		maxWait:  maxWait,
@@ -939,7 +945,7 @@ func fetchAllSourcesDetailedWith(ctx context.Context, cfg *config.Config, since,
 }
 
 func fetchRedditSourcesSeriallyWith(ctx context.Context, sources []config.Source, keywords []string, since time.Time, fetchReddit sourceFetchFunc, sleep sleepFunc, delays redditSourceDelayOptions, appendFailed func(FailedSource), appendResult func(sourceFetchResult)) {
-	nextDelay := delays.fallback()
+	var nextDelay time.Duration
 	for i, src := range sources {
 		if err := ctx.Err(); err != nil {
 			appendFailed(FailedSource{Name: src.Name, Err: err})
@@ -957,12 +963,20 @@ func fetchRedditSourcesSeriallyWith(ctx context.Context, sources []config.Source
 		}
 		result, err := fetchReddit(ctx, src, keywords, since)
 		nextDelay = delays.fallback()
+		if err == nil && result.CacheStatus == "reddit_api" && src.Type == config.SourceTypeRedditAPI &&
+			i+1 < len(sources) && sources[i+1].Type == config.SourceTypeRedditAPI && delays.api != nil {
+			nextDelay = delays.api()
+		}
+		if result.RedditRateLimitWait > 0 {
+			wait := result.RedditRateLimitWait + delays.jitter()
+			if src.Type == config.SourceTypeRedditAPI {
+				wait = max(wait, nextDelay)
+			}
+			nextDelay = wait
+		}
 		if err != nil {
 			appendFailed(FailedSource{Name: src.Name, Err: err})
 			continue
-		}
-		if result.RedditRateLimitWait > 0 {
-			nextDelay = result.RedditRateLimitWait + delays.jitter()
 		}
 		appendResult(result)
 	}
