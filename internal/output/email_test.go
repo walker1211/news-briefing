@@ -1082,3 +1082,21 @@ func TestSendEmailWithRetryReturnsLastError(t *testing.T) {
 		t.Fatalf("sendEmailWithContent() error = %v", err)
 	}
 }
+
+func TestRecoverySingleSMTPAttemptOnLostResponse(t *testing.T) {
+	t.Setenv("EMAIL_SMTP_AUTH_CODE", "placeholder")
+	cfg := &config.Config{Output: config.OutputCfg{Dir: t.TempDir()}, Email: config.Email{RetryTimes: 1}}
+	path := filepath.Join(cfg.Output.Dir, briefingFileName("27.01.01", "0800"))
+	if err := os.WriteFile(path, []byte("Test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sent := 0
+	sender := NewEmailSender()
+	sender.smtpHTMLSend = func(*config.Config, string, string, string, []emailInlineImage, string) error {
+		sent++
+		return io.ErrUnexpectedEOF
+	}
+	if err := sender.SendMarkdownFile(path, cfg); err == nil || sent != 1 {
+		t.Fatalf("ambiguous response, deliveries=%d err=%v", sent, err)
+	}
+}

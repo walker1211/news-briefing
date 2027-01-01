@@ -70,11 +70,15 @@ type scheduledWindowWatcher struct {
 }
 
 type scheduledRunReporter struct {
-	app     *app
-	leaseID string
-	window  scheduler.Window
-	mu      sync.Mutex
-	fields  map[string]string
+	recovery  bool
+	manual    bool
+	sendEmail bool
+	publish   bool
+	app       *app
+	leaseID   string
+	window    scheduler.Window
+	mu        sync.Mutex
+	fields    map[string]string
 }
 
 func (r *scheduledRunReporter) updateArticleLimits(report articleLimitReport) {
@@ -515,7 +519,7 @@ func (app *app) updateScheduledRun(window scheduler.Window, leaseID string, upda
 	return app.mutateScheduledState(context.Background(), func(state *scheduledStateFile, now time.Time) (bool, error) {
 		key := scheduledRunWindowKey(window)
 		record, ok := state.Windows[key]
-		if !ok || record.Status != scheduledStatusRunning || record.LeaseID != leaseID {
+		if !ok || !ownsScheduledLease(record, leaseID) {
 			return false, nil
 		}
 		update(&record, now)
@@ -529,7 +533,10 @@ func (app *app) finishScheduledRun(window scheduler.Window, leaseID, status stri
 	return app.mutateScheduledState(context.Background(), func(state *scheduledStateFile, now time.Time) (bool, error) {
 		key := scheduledRunWindowKey(window)
 		record, ok := state.Windows[key]
-		if !ok || record.Status != scheduledStatusRunning || record.LeaseID != leaseID {
+		if !ok || !ownsScheduledLease(record, leaseID) {
+			if fields[recoveryTrigger] != "" || quotaFailure(fields["stage"], runErr) {
+				return false, errors.New("scheduled lease lost before recovery notification")
+			}
 			return false, nil
 		}
 		record.Status = status
@@ -839,10 +846,14 @@ func (app *app) runScheduledBriefingOnceContext(ctx context.Context, window sche
 		if errors.Is(err, context.Canceled) {
 			return err
 		}
-		if markErr := app.finishScheduledRun(window, leaseID, scheduledStatusFailed, err, reporter.stateFields()); markErr != nil {
+		fields := reporter.stateFields()
+		if markErr := app.finishScheduledRun(window, leaseID, scheduledStatusFailed, err, fields); markErr != nil {
 			logutil.Errorf("mark scheduled run failed: %v", markErr)
 		} else {
 			app.stopScheduledWindowWatcher(window)
+			if sendEmail && quotaFailure(fields["stage"], err) {
+				app.sendRecoveryAlert("[news-briefing] AI quota exhausted", fmt.Sprintf("Window %s. Automatic attempts stopped. Stage %s. Recovery cache ready: %t.", scheduledRunWindowKey(window), fields["stage"], fields[recoveryTrigger] == "waiting"))
+			}
 		}
 		return err
 	}

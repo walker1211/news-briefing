@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/walker1211/news-briefing/internal/model"
 )
 
 func TestAICLILimitErrorCode(t *testing.T) {
@@ -29,6 +31,13 @@ func TestAICLILimitErrorCode(t *testing.T) {
 		{"response has 1429 tokens", ""},
 		{"HTTP 429: insufficient_quota", "quota_exhausted"},
 		{"usage_limit_reached", "quota_exhausted"},
+		{"ERROR: You’ve hit your usage limit. Try again later.", "quota_exhausted"},
+		{"YOUʼVE REACHED YOUR USAGE LIMIT", "quota_exhausted"},
+		{`{"error":{"message":"You\u2019ve hit your usage limit"}}`, "quota_exhausted"},
+		{`{"status":429,"error":{"code":"quota_exhausted"}}`, "quota_exhausted"},
+		{`{"error":{"codexErrorInfo":"usageLimitExceeded"}}`, "quota_exhausted"},
+		{`{"error":{"code":"rate_limit_exceeded"}}`, "rate_limited"},
+		{`{"code":"not_insufficient_quota"}`, ""},
 		{"credits_balance_too_low", "quota_exhausted"},
 		{"You've hit your usage limit. Try again later.", "quota_exhausted"},
 		{"You have reached your Codex usage limit", "quota_exhausted"},
@@ -150,6 +159,53 @@ func TestCallClaudeQuotaExhaustionDoesNotRetry(t *testing.T) {
 	_, err := r.callClaude("test")
 	if err == nil || !strings.Contains(err.Error(), "failed after 1 attempts") || AICLILimitErrorCode(err) != "quota_exhausted" {
 		t.Fatalf("quota error = %v", err)
+	}
+}
+
+func TestCurlyQuoteQuotaStopsQueuedCategoryWorkers(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls")
+	r := rateLimitTestRunner(t, fmt.Sprintf("echo call >> %q\nprintf 'HTTP 429: You’ve hit your usage limit. server_error' >&2\nexit 1\n", calls), []time.Duration{time.Second})
+	r.SetSummaryOptions(true, 2)
+	r.retrySleep = func(context.Context, time.Duration) error {
+		t.Error("quota exhaustion should not retry")
+		return nil
+	}
+	articles := []model.Article{{Category: "A", Title: "one"}, {Category: "B", Title: "two"}, {Category: "C", Title: "three"}}
+	_, _, err := r.SummarizeBriefingContext(context.Background(), articles, []string{"A", "B", "C"}, time.UTC)
+	if got := AICLILimitErrorCode(err); got != "quota_exhausted" {
+		t.Fatalf("limit = %q, want quota_exhausted", got)
+	}
+	if b, err := os.ReadFile(calls); err != nil || (string(b) != "call\n" && string(b) != "call\ncall\n") {
+		t.Fatalf("unexpected queued call after first two workers, got %q, %v", b, err)
+	}
+}
+
+func TestCategoryQuotaInterruptsOtherCategoryRetryWait(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "waiting")
+	r := rateLimitTestRunner(t, fmt.Sprintf(`
+case "$2" in
+ *"当前分类：A"*) printf 'HTTP 429' >&2 ;;
+ *)
+   i=0
+   while [ ! -f %q ] && [ "$i" -lt 100 ]; do sleep 0.02; i=$((i+1)); done
+   printf 'You’ve hit your usage limit' >&2 ;;
+esac
+exit 1
+`, ready), []time.Duration{time.Second})
+	r.SetSummaryOptions(true, 2)
+	r.retrySleep = func(ctx context.Context, _ time.Duration) error {
+		if err := os.WriteFile(ready, []byte("waiting"), 0o600); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	articles := []model.Article{{Category: "A", Title: "one"}, {Category: "B", Title: "two"}}
+	_, _, err := r.SummarizeBriefingContext(ctx, articles, []string{"A", "B"}, time.UTC)
+	if _, statErr := os.Stat(ready); statErr != nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || AICLILimitErrorCode(err) != "quota_exhausted" {
+		t.Fatalf("expected quota to stop the sibling cooldown before deadline, wait=%v ctx=%v", statErr, ctx.Err())
 	}
 }
 

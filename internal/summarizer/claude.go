@@ -3,7 +3,6 @@ package summarizer
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -481,7 +480,9 @@ func ResetCommandForTest() {
 
 var (
 	rateLimitStatusPattern = regexp.MustCompile(`(?i)(?:\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*["':=]*\s*429\b|\b429\s+too many requests\b)`)
-	rateLimitCodePattern   = regexp.MustCompile(`(?i)\b(?:rate_limit_exceeded|rate_limit_error|slow_down)\b`)
+	rateLimitCodePattern   = regexp.MustCompile(`(?i)\b(?:rate_limit_exceeded|ratelimitexceeded|rate_limit_error|slow_down)\b`)
+	quotaCodePattern       = regexp.MustCompile(`(?i)\b(?:insufficient_quota|usage_limit_reached|usage_limit_exceeded|usagelimitreached|usagelimitexceeded|credits_balance_too_low|quota_exhausted)\b`)
+	quotaApostrophes       = strings.NewReplacer("’", "'", "‘", "'", "ʼ", "'", "＇", "'", `\u2019`, "'", `\u2018`, "'", `\u0027`, "'")
 	retryAfterPattern      = regexp.MustCompile(`(?im)\bretry-after["']?\s*:\s*["']?([^\r\n"']+)`)
 )
 
@@ -491,13 +492,17 @@ func AICLILimitErrorCode(err error) string {
 	if err == nil {
 		return ""
 	}
-	text := strings.ToLower(err.Error())
+	text := err.Error()
+	if quotaCodePattern.MatchString(text) {
+		return "quota_exhausted"
+	}
+	text = quotaApostrophes.Replace(strings.ToLower(text))
 	for _, marker := range []string{
-		"insufficient_quota", "usage_limit_reached", "credits_balance_too_low",
 		"you've hit your usage limit", "you have hit your usage limit",
 		"you've reached your usage limit", "you have reached your usage limit",
 		"usage limit reached",
-		"you have reached your codex usage limit", "usage limit has been reached",
+		"you have reached your codex usage limit", "you've reached your codex usage limit",
+		"you've hit your codex usage limit", "you have hit your codex usage limit", "usage limit has been reached",
 		"you have exceeded your current quota", "exceeded your current quota",
 	} {
 		if strings.Contains(text, marker) {
@@ -627,7 +632,21 @@ func (r *Runner) callClaudeWithKind(kind callKind, prompt string, runtimeArgs ..
 	return r.callClaudeWithKindContext(context.Background(), kind, prompt, runtimeArgs...)
 }
 
+// A hard quota failure blocks new work within this parallel batch only. Keep
+// in-flight siblings running so successful results can still be cached.
+type categoryQuotaKey struct{}
+
+type categoryQuota struct {
+	wait context.Context
+	stop context.CancelCauseFunc
+}
+
 func (r *Runner) callClaudeWithKindContext(ctx context.Context, kind callKind, prompt string, runtimeArgs ...string) (string, error) {
+	waitCtx := ctx
+	quota, _ := ctx.Value(categoryQuotaKey{}).(*categoryQuota)
+	if quota != nil {
+		waitCtx = quota.wait
+	}
 	var lastErr error
 	attempts := 0
 	genericRetries := 0
@@ -636,30 +655,29 @@ func (r *Runner) callClaudeWithKindContext(ctx context.Context, kind callKind, p
 	rateLimitRetryPending := false
 	nextDelay := time.Duration(0)
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := context.Cause(waitCtx); err != nil {
 			return "", err
 		}
 		var releaseRetryGate func()
+		var waitErr error
 		if rateLimitRetryPending {
-			var err error
-			releaseRetryGate, err = r.acquireRateLimitRetryGate(ctx)
-			if err != nil {
-				return "", err
-			}
+			releaseRetryGate, waitErr = r.acquireRateLimitRetryGate(waitCtx)
 		} else if oauthRetryPending {
-			var err error
-			releaseRetryGate, err = r.acquireOAuthRetryGate(ctx)
-			if err != nil {
-				return "", err
-			}
+			releaseRetryGate, waitErr = r.acquireOAuthRetryGate(waitCtx)
 		}
-		if nextDelay > 0 {
-			if err := r.retrySleep(ctx, nextDelay); err != nil {
-				if releaseRetryGate != nil {
-					releaseRetryGate()
-				}
-				return "", err
+		if waitErr == nil && nextDelay > 0 {
+			waitErr = r.retrySleep(waitCtx, nextDelay)
+		}
+		// Preserve the original cause when a quota cancellation wakes a
+		// sibling. A generic context.Canceled would misclassify that run.
+		if cause := context.Cause(waitCtx); cause != nil {
+			waitErr = cause
+		}
+		if waitErr != nil {
+			if releaseRetryGate != nil {
+				releaseRetryGate()
 			}
+			return "", waitErr
 		}
 		attempts++
 		out, stdoutText, stderrText, err := r.runClaudeCommandContext(ctx, prompt, runtimeArgs...)
@@ -685,7 +703,9 @@ func (r *Runner) callClaudeWithKindContext(ctx context.Context, kind callKind, p
 		lastErr = buildRetryableCallError(attempts, err, stdoutText, stderrText)
 		limitCode := AICLILimitErrorCode(lastErr)
 		if limitCode == "quota_exhausted" {
-			// Quota and billing limits require account action, not another request.
+			if quota != nil {
+				quota.stop(errors.New("quota_exhausted"))
+			}
 		} else if isRetryableOAuthCredentialError(err, stdoutText, stderrText) {
 			if !oauthRetryUsed {
 				oauthRetryUsed = true
@@ -1014,57 +1034,6 @@ func FailedBriefingCategories(err error) []string {
 	return append([]string(nil), categoryErr.Categories...)
 }
 
-type briefingCategorySummaryCacheKey struct{}
-
-type briefingCategorySummaryCache struct {
-	mu      sync.RWMutex
-	entries map[[sha256.Size]byte]model.BriefingSummary
-}
-
-// WithBriefingCategorySummaryCache scopes successful category summaries to one
-// primary/fallback chain. Callers should create a fresh scope for every
-// briefing run so summaries are never reused across scheduled windows.
-func WithBriefingCategorySummaryCache(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, briefingCategorySummaryCacheKey{}, &briefingCategorySummaryCache{
-		entries: make(map[[sha256.Size]byte]model.BriefingSummary),
-	})
-}
-
-func briefingCategoryCacheFromContext(ctx context.Context) *briefingCategorySummaryCache {
-	if ctx == nil {
-		return nil
-	}
-	cache, _ := ctx.Value(briefingCategorySummaryCacheKey{}).(*briefingCategorySummaryCache)
-	return cache
-}
-
-func (c *briefingCategorySummaryCache) get(prompt string) (model.BriefingSummary, bool) {
-	if c == nil {
-		return model.BriefingSummary{}, false
-	}
-	key := sha256.Sum256([]byte(prompt))
-	c.mu.RLock()
-	summary, ok := c.entries[key]
-	c.mu.RUnlock()
-	if !ok {
-		return model.BriefingSummary{}, false
-	}
-	return cloneBriefingSummary(summary), true
-}
-
-func (c *briefingCategorySummaryCache) put(prompt string, summary model.BriefingSummary) {
-	if c == nil {
-		return
-	}
-	key := sha256.Sum256([]byte(prompt))
-	c.mu.Lock()
-	c.entries[key] = cloneBriefingSummary(summary)
-	c.mu.Unlock()
-}
-
 func cloneBriefingSummary(summary model.BriefingSummary) model.BriefingSummary {
 	cloned := summary
 	cloned.OverviewGroups = append([]model.BriefingOverviewGroup(nil), summary.OverviewGroups...)
@@ -1109,6 +1078,9 @@ type briefingEditorialCandidate struct {
 const maxEditorialOverviewItems = 6
 
 func (r *Runner) summarizeBriefingParallelContext(ctx context.Context, articles []model.Article, categoryOrder []string, loc *time.Location) (model.BriefingSummary, string, error) {
+	wait, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	workers := context.WithValue(ctx, categoryQuotaKey{}, &categoryQuota{wait: wait, stop: stop})
 	categories := populatedCategories(articles, categoryOrder)
 	results := make([]categorySummaryResult, len(categories))
 	timings := make([]BriefingStageTiming, len(categories), len(categories)+1)
@@ -1128,14 +1100,14 @@ func (r *Runner) summarizeBriefingParallelContext(ctx context.Context, articles 
 			select {
 			case semaphore <- struct{}{}:
 				defer func() { <-semaphore }()
-			case <-ctx.Done():
+			case <-wait.Done():
 				timings[index] = BriefingStageTiming{Stage: "category_summary", Category: category, Status: "cancelled"}
-				results[index].err = ctx.Err()
+				results[index].err = context.Cause(wait)
 				return
 			}
 			started := time.Now()
 			var reused bool
-			summary, err := r.summarizeCategoryContext(ctx, articles, category, loc, &reused)
+			summary, err := r.summarizeCategoryContext(workers, articles, category, loc, &reused)
 			timings[index] = stageTiming("category_summary", category, started, err)
 			if reused {
 				timings[index].Status = "cached"
@@ -1404,7 +1376,8 @@ func (r *Runner) summarizeCategoryContext(ctx context.Context, articles []model.
 	input := output.GroupedArticleListView(categoryArticles, []string{category}, loc)
 	prompt := categoryBriefingPrompt + "\n\n---\n当前分类：" + category + "\n\n以下是新闻条目：\n\n" + input
 	cache := briefingCategoryCacheFromContext(ctx)
-	if structured, ok := cache.get(prompt); ok {
+	key := r.categoryCacheKey(prompt, categoryArticles)
+	if structured, ok := cache.get(key); ok {
 		*reused = true
 		logutil.Printf("AI category summary reused: category=%s", category)
 		return remapBriefingSummarySourceArticleIDs(structured, originalIndexes), nil
@@ -1430,7 +1403,7 @@ func (r *Runner) summarizeCategoryContext(ctx context.Context, articles []model.
 	if err != nil {
 		return model.BriefingSummary{}, briefingDiagnosticError("category_summary", "overview_invalid", err)
 	}
-	cache.put(prompt, structured)
+	cache.put(key, structured)
 	return remapBriefingSummarySourceArticleIDs(structured, originalIndexes), nil
 }
 
@@ -1875,7 +1848,7 @@ func (r *Runner) DeepDiveContext(ctx context.Context, topic string, articles []m
 }
 
 func (r *Runner) deepDiveRuntimeArgs() []string {
-	return r.taskRuntimeArgs(r.defaultModel, r.defaultEffort, nonInteractiveDeepDiveSystemPrompt)
+	return r.taskRuntimeArgs(r.summaryEditorModel, r.summaryEditorEffort, nonInteractiveDeepDiveSystemPrompt)
 }
 
 const translatePrompt = `将以下新闻列表翻译成中文。要求：

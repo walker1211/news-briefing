@@ -293,6 +293,8 @@ func executeContext(ctx context.Context, app *app, cmd command) error {
 	}
 	app.suppressPublishHook = commandSuppressesPublishHook(cmd)
 	switch c := cmd.(type) {
+	case recoverCommand:
+		return app.recoverWindow(ctx, c)
 	case runCommand:
 		return app.runBriefingContext(ctx, "run", currentPeriod(), c.raw, !c.noEmail)
 	case regenCommand:
@@ -412,7 +414,7 @@ func commandSendsEmail(cmd command) bool {
 	switch c := cmd.(type) {
 	case runCommand:
 		return !c.noEmail
-	case serveCommand, xReadyCommand:
+	case serveCommand, xReadyCommand, recoverCommand:
 		return true
 	case regenCommand:
 		return c.sendEmail
@@ -862,7 +864,7 @@ func (app *app) runScheduledBriefingContextWithReporter(ctx context.Context, win
 	}
 	result = app.applyScheduledSourceHealthPolicy(window, result)
 	logutil.Printf("Stage article_limit completed in %s", time.Since(limitStarted).Round(time.Second))
-	return app.renderBriefingContextWithReporterAndSourceStats(ctx, "serve", date, window.Period, result.articles, result.filteredArticles, result.seenArticles, result.failed, false, sendEmail, reporter, &result.sourceStats, result.watchSiteErrorNotices...)
+	return app.renderScheduledInput(ctx, window, date, result, sendEmail, reporter)
 }
 
 func (app *app) applyScheduledSourceHealthPolicy(window scheduler.Window, result briefingFetchResult) briefingFetchResult {
@@ -1360,13 +1362,17 @@ func (app *app) summarizeBriefingWithFallback(ctx context.Context, articles []mo
 			break
 		}
 		next := attempts[index+1]
-		app.sendAIFallbackAlert(alertEnabled, attempt, next, err)
+		app.sendAIFallbackAlert(alertEnabled && (reporter == nil || !reporter.recovery), attempt, next, err)
 		logutil.Warnf("AI summary attempt %q failed; retrying with fallback %q: %v", attempt.name, next.name, err)
 	}
-	if err := aiCtx.Err(); err != nil {
+	if err := aiCtx.Err(); err != nil && summarizer.AICLILimitErrorCode(lastErr) != "quota_exhausted" {
 		return aiBriefingResult{}, app.wrapAITotalBudgetError(err, aiStarted, timeout.TotalBudget)
 	}
-	app.sendAIFinalFailureAlert(alertEnabled, lastErr)
+	// A scheduled quota failure sends its single alert only after the failed
+	// state has been saved. A process exit in SMTP must not restart the window.
+	if reporter == nil || !reporter.recovery && summarizer.AICLILimitErrorCode(lastErr) != "quota_exhausted" {
+		app.sendAIFinalFailureAlert(alertEnabled, lastErr)
+	}
 	return aiBriefingResult{}, lastErr
 }
 
@@ -1401,13 +1407,13 @@ func (app *app) runAISummaryAttempt(ctx context.Context, attempt aiBriefingAttem
 	defer cancelAttempt()
 	reporter.updateAIStage(attempt, "ai_summary", 0)
 	stopWarning := app.startAIWarningTimer(attemptCtx, attempt, timeout.WarningAfter, reporter)
-	defer stopWarning()
 
 	started := time.Now()
 	logutil.Printf("AI summary attempt %q started: articles=%d categories=%s", attempt.name, len(attempt.articles), articleCategoryCountsString(attempt.articles))
 	var stages []summarizer.BriefingStageTiming
 	attemptCtx = summarizer.WithBriefingTimings(attemptCtx, &stages)
 	structuredSummary, summary, err := app.summarizeBriefing(attemptCtx, attempt.articles, categoryOrder, loc)
+	stopWarning()
 	duration := time.Since(started).Round(time.Second)
 	if len(stages) > 0 {
 		encoded, _ := json.Marshal(stages)
@@ -1417,6 +1423,10 @@ func (app *app) runAISummaryAttempt(ctx context.Context, attempt aiBriefingAttem
 	if err != nil {
 		diagnostic := classifyAIFailure(err)
 		reporter.updateAIFailure(attempt, diagnostic, duration)
+		if diagnostic.Code == "quota_exhausted" {
+			logutil.Warnf("AI summary attempt %q stopped: quota_exhausted", attempt.name)
+			return nil, "", err
+		}
 		if errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && timeout.AttemptTimeout > 0 {
 			logutil.Warnf("AI summary attempt %q timed out after %s", attempt.name, duration)
 			return nil, "", fmt.Errorf("ai summary attempt %q timed out after %s: %w", attempt.name, timeout.AttemptTimeout, attemptCtx.Err())
@@ -1434,8 +1444,10 @@ func (app *app) startAIWarningTimer(ctx context.Context, attempt aiBriefingAttem
 		return func() {}
 	}
 	done := make(chan struct{})
+	stopped := make(chan struct{})
 	timer := time.NewTimer(warningAfter)
 	go func() {
+		defer close(stopped)
 		select {
 		case <-timer.C:
 			reporter.updateAIStage(attempt, "ai_summary_warning", warningAfter)
@@ -1452,6 +1464,7 @@ func (app *app) startAIWarningTimer(ctx context.Context, attempt aiBriefingAttem
 			}
 		}
 		close(done)
+		<-stopped
 	}
 }
 
@@ -1550,7 +1563,11 @@ func (app *app) sendAIFinalFailureAlert(enabled bool, runErr error) {
 		return
 	}
 	diagnostic := classifyAIFailure(runErr)
-	app.sendAIAlert("[news-briefing] AI summary failed", fmt.Sprintf("AI summary failed after all configured attempts.\n\nFailure scope: %s\nFailure stage: %s\nError class: %s", fallbackFailureScope(diagnostic.Categories), diagnostic.Stage, diagnostic.Code))
+	reason := "AI summary failed after all configured attempts."
+	if diagnostic.Code == "quota_exhausted" {
+		reason = "AI quota exhausted. Further attempts stopped."
+	}
+	app.sendAIAlert("[news-briefing] AI summary failed", fmt.Sprintf(reason+"\n\nFailure scope: %s\nFailure stage: %s\nError class: %s", fallbackFailureScope(diagnostic.Categories), diagnostic.Stage, diagnostic.Code))
 }
 
 func aiAlertErrorClass(err error) string {
@@ -1579,6 +1596,9 @@ func classifyAIFailure(err error) aiFailureDiagnostic {
 			diagnostic.Stage = "category_summary"
 			diagnostic.Code = "category_validation_failed"
 		}
+	}
+	if code := summarizer.AICLILimitErrorCode(err); code != "" {
+		diagnostic.Code = code
 	}
 	return diagnostic
 }
@@ -1624,6 +1644,17 @@ func aiAttemptFieldName(value string) string {
 		return "attempt"
 	}
 	return name
+}
+
+func (app *app) sendRecoveryAlert(subject, body string) {
+	if app == nil || app.cfg == nil || app.email.sendAlertEmail == nil || strings.TrimSpace(app.cfg.Email.SMTPHost) == "" {
+		return
+	}
+	cfg := *app.cfg
+	cfg.Email.RetryTimes = 1
+	if err := app.email.sendAlertEmail(subject, body, &cfg); err != nil {
+		logutil.Errorf("recovery notification delivery unconfirmed")
+	}
 }
 
 func (app *app) sendAIAlert(subject string, body string) {
@@ -1722,6 +1753,9 @@ func (app *app) renderBriefingContextWithReporterAndSourceStats(ctx context.Cont
 	}
 	body, err = app.appendFilteredArticlesAppendix(ctx, body, filteredArticles, categoryOrder)
 	if err != nil {
+		if reporter != nil && summarizer.AICLILimitErrorCode(err) == "quota_exhausted" {
+			reporter.updateFields("translation_failed", map[string]string{"translation_error_code": "quota_exhausted"})
+		}
 		return err
 	}
 	body = appendWatchSiteErrorNotices(body, watchSiteErrorNotices)
@@ -1743,6 +1777,11 @@ func (app *app) renderBriefingContextWithReporterAndSourceStats(ctx context.Cont
 		return err
 	}
 
+	if reporter != nil && reporter.recovery {
+		if err := reporter.beforeRecoveryWrite(ctx); err != nil {
+			return err
+		}
+	}
 	var path string
 	if err := runIfActive(ctx, func() error {
 		var writeErr error
@@ -1766,6 +1805,9 @@ func (app *app) renderBriefingContextWithReporterAndSourceStats(ctx context.Cont
 		logutil.Printf("Source stats saved: %s", statsPath)
 	}
 
+	if reporter != nil && reporter.recovery {
+		return app.checkpointDelivery(ctx, reporter, path, seenArticlesToMark, carryoverIDs(finalSelectedArticles))
+	}
 	if err := app.runPostMarkdownActions(ctx, briefing, path, sendEmail, failed, reporter); err != nil {
 		return err
 	}
