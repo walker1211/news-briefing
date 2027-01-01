@@ -63,7 +63,7 @@ func quotaFixture(t *testing.T) *recoveryTest {
 		}
 		if len(f.alerts) == 0 {
 			rec := mustScheduledWindowState(t, a, f.w)
-			if rec.Status != "failed" || rec.LeaseID != "" || rec.Fields[recoveryTrigger] != "waiting" {
+			if rec.Status != "failed" || rec.LeaseID != "" || rec.Fields[recoveryTrigger] != "waiting" || rec.Fields["quota_notice"] != "pending" {
 				t.Fatal("quota alert before durable failure")
 			}
 		}
@@ -102,7 +102,7 @@ func quotaFixture(t *testing.T) *recoveryTest {
 	}
 	err := a.runScheduledBriefingOnceContext(context.Background(), f.w, "cron", true)
 	r := mustScheduledWindowState(t, a, f.w)
-	if err == nil || r.Status != "failed" || r.Fields[recoveryTrigger] != "waiting" || f.ai != 1 || len(f.alerts) != 1 || r.Error != "quota_exhausted" || strings.Contains(f.alerts[0], "private-diagnostic") {
+	if err == nil || r.Status != "failed" || r.Fields[recoveryTrigger] != "waiting" || f.ai != 1 || len(f.alerts) != 1 || r.Error != "quota_exhausted" || r.Fields["quota_notice"] != "accepted" || strings.Contains(f.alerts[0], "private-diagnostic") {
 		t.Fatalf("expected single quota failure, code=%s stage=%s calls=%d alerts=%d", r.Fields[recoveryTrigger], r.Fields["stage"], f.ai, len(f.alerts))
 	}
 	f.limited = false

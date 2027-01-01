@@ -1646,15 +1646,17 @@ func aiAttemptFieldName(value string) string {
 	return name
 }
 
-func (app *app) sendRecoveryAlert(subject, body string) {
+func (app *app) sendRecoveryAlert(subject, body string) bool {
 	if app == nil || app.cfg == nil || app.email.sendAlertEmail == nil || strings.TrimSpace(app.cfg.Email.SMTPHost) == "" {
-		return
+		return false
 	}
 	cfg := *app.cfg
 	cfg.Email.RetryTimes = 1
 	if err := app.email.sendAlertEmail(subject, body, &cfg); err != nil {
 		logutil.Errorf("recovery notification delivery unconfirmed")
+		return false
 	}
+	return true
 }
 
 func (app *app) sendAIAlert(subject string, body string) {

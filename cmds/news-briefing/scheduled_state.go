@@ -847,12 +847,18 @@ func (app *app) runScheduledBriefingOnceContext(ctx context.Context, window sche
 			return err
 		}
 		fields := reporter.stateFields()
+		notify := sendEmail && quotaFailure(fields["stage"], err)
+		if notify {
+			fields["quota_notice"] = "pending"
+			fields["quota_notice_attempt"] = leaseID
+		}
 		if markErr := app.finishScheduledRun(window, leaseID, scheduledStatusFailed, err, fields); markErr != nil {
 			logutil.Errorf("mark scheduled run failed: %v", markErr)
 		} else {
 			app.stopScheduledWindowWatcher(window)
-			if sendEmail && quotaFailure(fields["stage"], err) {
-				app.sendRecoveryAlert("[news-briefing] AI quota exhausted", fmt.Sprintf("Window %s. Automatic attempts stopped. Stage %s. Recovery cache ready: %t.", scheduledRunWindowKey(window), fields["stage"], fields[recoveryTrigger] == "waiting"))
+			if notify {
+				delivered := app.sendRecoveryAlert("[news-briefing] AI quota exhausted", fmt.Sprintf("Window %s. Automatic attempts stopped. Stage %s. Recovery cache ready: %t.", scheduledRunWindowKey(window), fields["stage"], fields[recoveryTrigger] == "waiting"))
+				app.recordQuotaNotice(window, leaseID, delivered)
 			}
 		}
 		return err

@@ -404,3 +404,23 @@ func (app *app) resumeDelivery(ctx context.Context, r *scheduledRunReporter) err
 	}
 	return nil
 }
+
+// The host waits for this bounded notification barrier before it stops either
+// the scheduler process or the independent X-ready callback container.
+func (app *app) recordQuotaNotice(w scheduler.Window, attempt string, accepted bool) {
+	_ = app.mutateScheduledState(context.Background(), func(state *scheduledStateFile, now time.Time) (bool, error) {
+		key := scheduledRunWindowKey(w)
+		rec := state.Windows[key]
+		if rec.Status != scheduledStatusFailed || rec.LeaseID != "" || rec.Fields["quota_notice_attempt"] != attempt || rec.Fields["quota_notice"] != "pending" {
+			return false, nil
+		}
+		delete(rec.Fields, "quota_notice_attempt")
+		rec.Fields["quota_notice"] = "unconfirmed"
+		if accepted {
+			rec.Fields["quota_notice"] = "accepted"
+		}
+		rec.UpdatedAt = now
+		state.Windows[key] = rec
+		return true, nil
+	})
+}
