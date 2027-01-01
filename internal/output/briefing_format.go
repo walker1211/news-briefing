@@ -40,6 +40,9 @@ func briefingHeaderBlock(briefing *model.Briefing) string {
 	return briefingMarkdownHeader(briefing.Date, briefing.Period) + "\n\n"
 }
 
+// BriefingFileName returns the canonical scheduled output name for replay checks.
+func BriefingFileName(date, period string) string { return briefingFileName(date, period) }
+
 func briefingFileName(date, period string) string {
 	return fmt.Sprintf("%s-%s-%s.md", date, periodPrefix(period), period)
 }

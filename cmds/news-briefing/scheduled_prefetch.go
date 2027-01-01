@@ -398,6 +398,7 @@ func mergeScheduledSourceStats(ordinary model.SourceStatsReport, x model.SourceS
 }
 
 func (app *app) cleanupScheduledPrefetches(now time.Time) {
+	app.cleanupQuotaCache(now)
 	entries, err := os.ReadDir(app.scheduledPrefetchDir())
 	if err != nil {
 		return

@@ -56,6 +56,13 @@ type resendMDCommand struct {
 	file                string
 	emailRecipientMatch string
 }
+type recoverCommand struct {
+	key    string
+	manual bool
+}
+
+func (recoverCommand) isCommand() {}
+
 type helpCommand struct{}
 
 func (runCommand) isCommand()             {}
@@ -94,6 +101,12 @@ func parseArgs(args []string) (command, error) {
 	}
 
 	switch normalizedCmdName {
+	case "recover":
+		key, ok := readStringFlag(cmdArgs, "--window")
+		if !ok || !validRecoveryKey(key) || len(cmdArgs) != 2 && !(len(cmdArgs) == 3 && hasFlagIn(cmdArgs, "--manual")) {
+			return nil, fmt.Errorf("recover requires --window <UTC window key> [--manual]")
+		}
+		return recoverCommand{key: key, manual: hasFlagIn(cmdArgs, "--manual")}, nil
 	case "run":
 		return parseRunCommand(cmdArgs)
 	case "regen":
@@ -398,7 +411,7 @@ func normalizeCommandName(name string) string {
 
 func isKnownCommandName(name string) bool {
 	switch name {
-	case "run", "regen", "fetch", "alerts", "x", "carryover", "serve", "deep", "resend-md", "help":
+	case "run", "recover", "regen", "fetch", "alerts", "x", "carryover", "serve", "deep", "resend-md", "help":
 		return true
 	default:
 		return false
@@ -434,6 +447,8 @@ func preValidateCommandArgs(cmd string, args []string) error {
 
 func commandValidationRules(cmd string) (map[string]struct{}, map[string]struct{}, bool) {
 	switch cmd {
+	case "recover":
+		return map[string]struct{}{"--manual": {}}, map[string]struct{}{"--window": {}}, false
 	case "run":
 		return map[string]struct{}{"--raw": {}, "--no-email": {}, "--no-publish": {}}, nil, false
 	case "fetch":

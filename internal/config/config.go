@@ -93,7 +93,7 @@ const (
 	DefaultXHSPreselectionTargetItems     = 10
 	DefaultXHSPreselectionMinimumSources  = 2
 	DefaultAITranslationModel             = "gpt-6-luna"
-	DefaultAITranslationEffort            = "high"
+	DefaultAITranslationEffort            = "medium"
 	DefaultAISummaryMaxConcurrency        = 1
 )
 

@@ -626,7 +626,7 @@ func TestCodexRuntimeArgsMapSystemPromptsToDeveloperInstructions(t *testing.T) {
 	}{
 		{name: "summarize", got: runner.summarizeRuntimeArgs(), wantModel: "summary-model", wantEffort: "medium", want: nonInteractiveBriefingSystemPrompt},
 		{name: "editor", got: runner.summaryEditorRuntimeArgs(), wantModel: "editor-model", wantEffort: "high", want: nonInteractiveBriefingSystemPrompt},
-		{name: "deep", got: runner.deepDiveRuntimeArgs(), wantModel: "summary-model", wantEffort: "medium", want: nonInteractiveDeepDiveSystemPrompt},
+		{name: "deep", got: runner.deepDiveRuntimeArgs(), wantModel: "editor-model", wantEffort: "high", want: nonInteractiveDeepDiveSystemPrompt},
 		{name: "translate", got: runner.translateRuntimeArgs(), wantModel: "translation-model", wantEffort: "high", want: nonInteractiveBriefingSystemPrompt},
 	}
 	for _, tt := range tests {

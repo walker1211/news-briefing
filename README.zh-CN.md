@@ -203,7 +203,7 @@ ai:
     summary_editor: gpt-6.1-sol
     summary_editor_effort: high
     translation: gpt-6-luna
-    translation_effort: high
+    translation_effort: medium
   summary:
     parallel_by_category: true
     max_concurrency: 3
@@ -215,7 +215,7 @@ ai:
   append_system_prompt: true
 ```
 
-runner 会通过 stdin 把每次 prompt 交给 `codex exec`，并自动追加输入标记 `-`。不要把 `-p`、`--model` 或末尾的 `-` 写进 `args`：Codex 的 `-p` 表示配置 profile；分类摘要与深挖使用 `models.default`，跨分类终审使用 `models.summary_editor`，翻译使用 `models.translation`，并分别应用对应的 effort。启用 `summary.parallel_by_category` 后，各分类会在 `max_concurrency` 限制下并行生成候选；启用 `summary.editor` 后，终审模型只按稳定 ID 选择、去重和排序候选，不会重写分类摘要中的事实。`min_stories`、`target_stories`、`max_stories` 是全局动态范围，不是固定的分类配额。今日速览会按分类动态输出 1-6 条要点；缺失或空分组会从已选新闻标题补齐，超过 6 条时保留前 6 条，不会仅因可恢复的数量偏差启动整轮 fallback。启用 `append_system_prompt` 时，runner 会把无人值守批处理指令映射为本次运行的 `developer_instructions`。
+runner 会通过 stdin 把每次 prompt 交给 `codex exec`，并自动追加输入标记 `-`。不要把 `-p`、`--model` 或末尾的 `-` 写进 `args`：Codex 的 `-p` 表示配置 profile；分类摘要使用 `models.default`，深挖与跨分类终审使用 `models.summary_editor`，翻译使用 `models.translation`，并分别应用对应的 effort。启用 `summary.parallel_by_category` 后，各分类会在 `max_concurrency` 限制下并行生成候选；启用 `summary.editor` 后，终审模型只按稳定 ID 选择、去重和排序候选，不会重写分类摘要中的事实。`min_stories`、`target_stories`、`max_stories` 是全局动态范围，不是固定的分类配额。今日速览会按分类动态输出 1-6 条要点；缺失或空分组会从已选新闻标题补齐，超过 6 条时保留前 6 条，不会仅因可恢复的数量偏差启动整轮 fallback。启用 `append_system_prompt` 时，runner 会把无人值守批处理指令映射为本次运行的 `developer_instructions`。
 
 这里的 GPT-6.1 Sol 和 Luna 配置已用 Codex CLI 0.160.1 验证；Codex CLI 0.156.1 会拒绝 `gpt-6.1-sol` 模型 ID。参见 [Codex CLI 更新记录](https://learn.chatgpt.com/docs/changelog)。
 
@@ -294,6 +294,14 @@ output:
 
 - `--raw`：同时显示原始文章列表
 - `--no-email`：跳过邮件发送
+
+### 恢复因额度耗尽而失败的定时简报
+
+定时简报按窗口保存排序后的输入、可标记已读的文章和校验通过的分类结果。现有预取清理流程会回收超过 72 小时的独立缓存。额度耗尽后先记录 `failed` 和 `fields.quota_recovery=waiting`，再尝试一次告警。普通调度不会重新抓取这个窗口。
+
+外部守护程序确认额度可用后，可以运行 `news-briefing recover --window <调度状态中的UTC窗口键>`。该命令按原设置发送邮件和调用发布钩子。它会校验配置、缓存、租约和正式输出，沿用原发布去重键，不再抓取新闻或 X。自动恢复距离上次失败至少 15 分钟，并在窗口结束后 4 小时截止。
+
+人工核实回执后，可在缓存有效期内显式添加 `--manual`。该模式能从已校验的成稿继续未完成的发布，跳过已确认发送的邮件。SMTP 投递结果不明时禁止自动重发。独立补发或人工修改成稿后需要另行核对。
 
 ### `regen`
 

@@ -236,7 +236,7 @@ ai:
     summary_editor: gpt-6.1-sol
     summary_editor_effort: high
     translation: gpt-6-luna
-    translation_effort: high
+    translation_effort: medium
   summary:
     parallel_by_category: true
     max_concurrency: 3
@@ -248,7 +248,7 @@ ai:
   append_system_prompt: true
 ```
 
-The runner sends each prompt to `codex exec` over stdin and appends the `-` input marker automatically. Do not put `-p`, `--model`, or the trailing `-` into `args`: Codex uses `-p` for config profiles. Category summaries and deep dives use `models.default`, cross-category final editing uses `models.summary_editor`, and translation uses `models.translation`, each with its configured effort. With `summary.parallel_by_category` enabled, category workers generate candidates concurrently up to `max_concurrency`. When `summary.editor` is enabled, the final editor selects, deduplicates, and ranks candidates by stable ID without rewriting their factual text. `min_stories`, `target_stories`, and `max_stories` define a global dynamic range rather than fixed category quotas. Each overview category contains a dynamic 1-6 items; missing or empty groups are rebuilt from selected story titles, while longer groups keep their first six items instead of triggering a full fallback for a recoverable cardinality mismatch. When `append_system_prompt` is enabled, the runner maps the batch-only instructions to a per-run `developer_instructions` override.
+The runner sends each prompt to `codex exec` over stdin and appends the `-` input marker automatically. Do not put `-p`, `--model`, or the trailing `-` into `args`: Codex uses `-p` for config profiles. Category summaries use `models.default`, deep dives and cross-category final editing use `models.summary_editor`, and translation uses `models.translation`, each with its configured effort. With `summary.parallel_by_category` enabled, category workers generate candidates concurrently up to `max_concurrency`. When `summary.editor` is enabled, the final editor selects, deduplicates, and ranks candidates by stable ID without rewriting their factual text. `min_stories`, `target_stories`, and `max_stories` define a global dynamic range rather than fixed category quotas. Each overview category contains a dynamic 1-6 items; missing or empty groups are rebuilt from selected story titles, while longer groups keep their first six items instead of triggering a full fallback for a recoverable cardinality mismatch. When `append_system_prompt` is enabled, the runner maps the batch-only instructions to a per-run `developer_instructions` override.
 
 This GPT-6.1 Sol and Luna configuration is validated with Codex CLI 0.160.1. Codex CLI 0.156.1 rejects the `gpt-6.1-sol` model ID. See the [Codex CLI release notes](https://learn.chatgpt.com/docs/changelog).
 
@@ -325,6 +325,14 @@ Optional flags:
 
 - `--raw`: also print the raw article list
 - `--no-email`: skip email delivery
+
+### Recover a scheduled quota failure
+
+Scheduled summaries save the ranked input, eligible seen set and validated category results in a private, per-window cache. The normal prefetch cleanup expires the cache after 72 hours. When the AI quota is exhausted, the scheduler records a failed window with `fields.quota_recovery=waiting` before sending one alert. Ordinary scheduling leaves that window alone.
+
+A supervisor that has confirmed available quota can run `news-briefing recover --window <UTC-window-key>`. Use the key from the scheduler state. The command can send email and publish through the original hook. It requires a matching configuration, a matching cache, a lease and an unused output path. It does not fetch feeds or X. Automatic attempts must start at least 15 minutes after failure and finish within four hours of the window end. The hook must accept the original deduplication key.
+
+After checking delivery receipts, an operator can explicitly use `--manual` within the cache lifetime. Manual recovery can resume incomplete publishing from verified output, skips acknowledged mail and blocks uncertain SMTP attempts. Independently sent mail or edited output requires manual reconciliation.
 
 ### `regen`
 

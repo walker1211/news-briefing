@@ -97,6 +97,7 @@ func usageText() string {
 
 Commands:
   news-briefing run [flags]       生成简报（摘要 + 邮件 + MD文件）
+  news-briefing recover --window <UTC窗口键> [--manual]  仅从已核验的额度失败缓存恢复并按原设置发送
   news-briefing regen [flags]     按指定时间窗重生成简报
   news-briefing fetch [--zh]      仅抓取新闻，显示原始文章列表（--zh 翻译成中文）
   news-briefing alerts            打印过去 24 小时 X 强事件候选（不发邮件，不调用 AI）
@@ -111,7 +112,7 @@ Commands:
   news-briefing help              显示此帮助
 
 Note:
-  可执行文件名为 news-briefing；子命令包括 run / regen / fetch / alerts / x / carryover / serve / deep / resend-md / help
+  可执行文件名为 news-briefing；子命令包括 run / regen / recover / fetch / alerts / x / carryover / serve / deep / resend-md / help
 
 Flags (for run):
   --raw                  同时显示原始文章列表
